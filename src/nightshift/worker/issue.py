@@ -63,6 +63,8 @@ class IssueView(BaseModel):
     linked_prs: list[LinkedPR]
     url: str
     closed_at: str | None = None
+    state_reason: str | None = None  # completed | not_planned | duplicate | reopened
+    closed_by_bot: bool = False  # a stale rule, not a maintainer's decision
 
     def blockers(self, operator: str | None) -> list[str]:
         """Facts that mean someone else already has this issue. Code decides these, not a model."""
@@ -84,6 +86,10 @@ class IssueView(BaseModel):
             for pr in self.linked_prs
             if not pr.likely and pr.state in ("open", "merged") and pr.author != operator
         ]
+
+
+def _is_bot(user: dict[str, Any] | None) -> bool:
+    return bool(user) and (user or {}).get("type") == "Bot"
 
 
 async def fetch_issue(full_name: str, number: int) -> IssueView:
@@ -111,6 +117,8 @@ async def fetch_issue(full_name: str, number: int) -> IssueView:
         linked_prs=linked,
         url=raw["html_url"],
         closed_at=raw.get("closed_at"),
+        state_reason=raw.get("state_reason"),
+        closed_by_bot=_is_bot(raw.get("closed_by")),
     )
 
 
