@@ -3,7 +3,8 @@
     nightshift check-pr https://github.com/owner/repo/pull/123
 
 1. Guidelines: the repo's PR template is filled, the title follows its recent merged PRs, a linked issue
-   exists and is open.
+   exists, is open, was not already fixed by another PR, and is the author's to fix when the repo requires
+   being assigned. Many PRs are closed for these reasons, whatever their code looks like.
 2. Evidence: the PR adds or changes tests; its description shows a test run or the steps taken.
 3. Verified by running, in the sandbox, on the repo's environment (the Setup agent's): the suites on the
    base branch and with the PR (GitHub's merge preview, what CI tests); the PR's own tests fail without
@@ -76,6 +77,16 @@ CANNOT_RUN = re.compile(
 )
 CONVENTIONAL = re.compile(r"^\w+(\([^)]*\))?!?: \S")
 TEST_RUN = re.compile(r"\b\d+ passed\b|\bPASS(ED)?\b|\bRan \d+ tests?\b|\bOK\b|tests? (pass|passed)", re.I)
+# A contributor agreement or sign-off check: nothing can be merged until its author deals with it. Of 905 merged
+# outside PRs in 18 repos none had it open; 44 of 924 rejected ones did.
+SIGNATURE = re.compile(r"\bcla\b|easycla|contributor license|\bdco\b", re.I)
+# A contributing guide or PR template saying a PR needs its author to be assigned to the issue first
+ASSIGNED_FIRST = re.compile(
+    r"without (first )?being assigned|(must|need to|needs to|have to|has to) (first )?(be|have been|get) assigned to"
+    r"|\bI am assigned to\b|not assigned to (you|the author)[^.]{0,80}\bclosed\b",
+    re.I,
+)
+MAINTAINERS = ("OWNER", "MEMBER", "COLLABORATOR")
 DIFF_CHARS = 30_000
 
 
@@ -150,6 +161,8 @@ class PullRequest(BaseModel):
     base_sha: str
     head_sha: str
     files: list[str]
+    association: str = ""  # the author's role in the repo, as GitHub says it: MEMBER, CONTRIBUTOR, NONE...
+    decided_at: str | None = None  # when it was merged or closed: what happened later says nothing about it
 
 
 async def fetch_pull(url: str) -> PullRequest:
@@ -170,6 +183,7 @@ async def fetch_pull(url: str) -> PullRequest:
         body=raw.get("body") or "", author=raw["user"]["login"], state=raw["state"], draft=bool(raw.get("draft")),
         base_ref=raw["base"]["ref"], base_sha=raw["base"]["sha"], head_sha=raw["head"]["sha"],
         files=[f["filename"] for f in files],
+        association=raw.get("author_association") or "", decided_at=raw.get("merged_at") or raw.get("closed_at"),
     )  # fmt: skip
 
 
@@ -227,6 +241,56 @@ class Report(BaseModel):
 # ---------- the checks ----------
 
 
+def assignment_rule(docs: dict[str, str]) -> str | None:
+    """The sentence in the repo's contributing guide or PR template that asks to be assigned first, if any."""
+    for path, text in docs.items():
+        if "contributing" not in path.lower() and "pull_request_template" not in path.lower():
+            continue
+        for sentence in re.split(r"(?<=[.!?])\s+|\n\s*\n|\n\s*[-*] ", text):
+            if ASSIGNED_FIRST.search(said := " ".join(sentence.split())):
+                said = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", re.sub(r"^[-*] (\[[ xX]?\] )?", "", said))  # no Markdown
+                return said[:200]
+    return None
+
+
+async def _repo_docs(full_name: str) -> dict[str, str]:
+    gh = GitHubClient()
+    try:
+        return dict((await gh.fetch_repo_docs(full_name))["docs"])
+    except GitHubError as e:  # without the rule the assignment is still advice
+        log.warning("assignment_rule_not_read", repo=full_name, error=str(e)[:200])
+        return {}
+    finally:
+        await gh.aclose()
+
+
+def fixed_already(pr: PullRequest, issue: IssueView) -> list[int]:
+    """Merged PRs that closed the linked issue before this PR was decided (35 of 924 rejected outside PRs, 6 of
+    905 merged ones)."""
+    if not issue.closed_at or (pr.decided_at and issue.closed_at >= pr.decided_at):
+        return []
+    return [
+        p.number
+        for p in issue.linked_prs
+        if p.closes and p.merged_at and p.number != pr.number and not (pr.decided_at and p.merged_at >= pr.decided_at)
+    ]
+
+
+def check_assignment(pr: PullRequest, issue: IssueView, rule: str | None, report: Report) -> None:
+    """Whose issue it is. A must-fix only where the repo's own rules say so: elsewhere maintainers merge PRs for
+    issues assigned to others about as often as they close them (15 merged, 9 closed in 12 repos)."""
+    author = pr.author.lower()
+    if pr.association in MAINTAINERS or author in [a.lower() for a in issue.assignees]:
+        return
+    who = f"assigned to {', '.join(issue.assignees)}" if issue.assignees else "not assigned to anyone"
+    if rule:
+        report.must.append(
+            f'Issue #{issue.number} is {who}, and this repo asks contributors to be assigned first: "{rule}"'
+        )
+    elif issue.assignees:
+        report.should.append(f"Issue #{issue.number} is {who}, not to this PR's author: check nobody else is on it.")
+
+
 async def check_guidelines(pr: PullRequest, report: Report) -> IssueView | None:
     """Template, title, linked issue. Returns the linked issue when there is one."""
     template, titles = await repo_conventions(pr.repo)
@@ -266,14 +330,22 @@ async def check_guidelines(pr: PullRequest, report: Report) -> IssueView | None:
     except GitHubError as e:
         report.should.append(f"The linked issue #{number} cannot be read: {e}")
         return None
-    if issue.state != "open":
+    fixed = fixed_already(pr, issue)
+    if fixed:
+        names = ", ".join(f"#{n}" for n in fixed)
+        report.must.append(
+            f"The linked issue #{number} was already fixed by {names}, which is merged. Say what this PR still adds, "
+            "or close it."
+        )
+    elif issue.state != "open":
         report.should.append(f"The linked issue #{number} is {issue.state}.")
     else:
         report.passed.append(f"Linked issue #{number} is open.")
-    others = [p for p in issue.linked_prs if p.number != pr.number and p.state in ("open", "merged")]
+    others = [p for p in issue.linked_prs if p.number not in (pr.number, *fixed) and p.state in ("open", "merged")]
     if others:
         names = ", ".join(f"#{p.number} ({p.state}, by {p.author})" for p in others)
         report.should.append(f"Other PRs also reference #{number}: {names}.")
+    check_assignment(pr, issue, assignment_rule(await _repo_docs(pr.repo)), report)
     return issue
 
 
@@ -531,6 +603,14 @@ async def check_ci(pr: PullRequest, report: Report) -> None:
         await gh.aclose()
     if head["state"] == "none":
         return
+    unsigned = [j for j in head["failed"] if SIGNATURE.search(j)]
+    unsigned += [j for j in head["pending"] if SIGNATURE.search(j) and "dco" not in j.lower()]  # a DCO job just runs
+    if unsigned:
+        report.must.append(
+            f"The contributor agreement or sign-off is not done ({', '.join(unsigned)}): it cannot be merged before."
+        )
+    head = {**head, "failed": [j for j in head["failed"] if j not in unsigned],
+            "pending": [j for j in head["pending"] if j not in unsigned]}  # fmt: skip
     already = set((base or {}).get("failed", []))
     new = [j for j in head["failed"] if j not in already and not ADVISORY_JOB.search(j)]
     if new:

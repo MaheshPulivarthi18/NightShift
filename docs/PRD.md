@@ -342,7 +342,7 @@ publishing to strict repos needed them. What is left is mostly maintainer-side a
 | --- | --- |
 | Contributor PRs to others' projects | 9: 3 merged, 3 approved, 3 waiting, none rejected; median model cost $0.75 |
 | PR checker on PRs maintainers merged | 10 of 10 ready (opentelemetry-python, pydantic after calibration); 8 of 10 on opentelemetry-go-contrib, 10 of 10 after two fixes |
-| PR checker on PRs maintainers closed | 3 of 10 blocked (opentelemetry-python), 2 of 5 (opentelemetry-go-contrib): many are closed for reasons the code does not show |
+| PR checker on decided PRs (7 repos, 78 PRs) | Closed: 16 of 30 blocked (10 before it read CLA checks, assignment rules and issues already fixed). Merged: 41 of 48 let through |
 | PR check cost and time | $0.08 to $0.14 and 2 to 6 minutes a PR |
 
 ```mermaid

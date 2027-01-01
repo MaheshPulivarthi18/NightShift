@@ -38,6 +38,13 @@ maintainers rejected, partly because the sandbox runs 3 of pydantic's 257 test f
       failing (#10019), and a red changelog job counted as broken code (#9980); with them, merged 10 of 10.
       Of the 3 closed PRs it let through, one's CI failed only on codecov, and two had green CI and no finding:
       maintainers closed them for reasons the code does not show.
+- [x] M8. Reasons to close a PR that its code does not show, without a model call (2027-01-01). Most missed PRs were
+      closed for these. Measured on 1,829 decided outside PRs in 18 repos (905 merged, 924 closed), counting only
+      what was known before the decision: a CLA or DCO check not done (0 merged, 44 closed) and a linked issue another
+      merged PR had closed (6 merged, 35 closed) are must-fixes. An issue assigned to someone else is advice (17
+      merged, 31 closed; on repos not used to find the signal it was right 38% of the time), unless the repo's guide
+      asks contributors to be assigned first (pydantic: 1 merged, 86 closed). Replayed on the 78 benchmark PRs: closed ones blocked
+      10 -> 16 of 30, merged ones wrongly blocked 7 of 48, unchanged.
 - [ ] M7. The GitHub App, once M5 shows maintainers use the checks.
 
 **Contributors**

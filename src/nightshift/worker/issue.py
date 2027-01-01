@@ -46,6 +46,8 @@ class LinkedPR(BaseModel):
     state: str  # open | closed | merged
     title: str
     how: str = ""  # how it was found, said in a refusal or a warning
+    closes: bool = False  # GitHub links it as closing the issue, not only as mentioning it
+    merged_at: str | None = None
     likely: bool = True  # False: found only by shared terms, so a possible match, not a blocker
 
 
@@ -60,6 +62,7 @@ class IssueView(BaseModel):
     comments: list[dict[str, str]]  # {author, created_at, body}
     linked_prs: list[LinkedPR]
     url: str
+    closed_at: str | None = None
 
     def blockers(self, operator: str | None) -> list[str]:
         """Facts that mean someone else already has this issue. Code decides these, not a model."""
@@ -107,13 +110,14 @@ async def fetch_issue(full_name: str, number: int) -> IssueView:
         ],
         linked_prs=linked,
         url=raw["html_url"],
+        closed_at=raw.get("closed_at"),
     )
 
 
 CLOSING_PRS = """query($owner: String!, $name: String!, $number: Int!) { rateLimit { remaining }
   repository(owner: $owner, name: $name) { issue(number: $number) {
     closedByPullRequestsReferences(first: 20, includeClosedPrs: true) {
-      nodes { number state title author { login } } } } } }"""
+      nodes { number state title mergedAt author { login } } } } } }"""
 
 
 async def _linked_prs(
@@ -140,6 +144,8 @@ async def _linked_prs(
             state=pr["state"].lower(),
             title=pr["title"],
             how="will close it",
+            closes=True,
+            merged_at=pr.get("mergedAt"),
         )
 
     timeline = await gh.rest_get(f"/repos/{full_name}/issues/{number}/timeline?per_page=100")

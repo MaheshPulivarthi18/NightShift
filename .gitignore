@@ -11,3 +11,4 @@ reports/
 frontend/node_modules/
 src/nightshift/web/static/app/
 backups/
+setup.log

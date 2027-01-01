@@ -32,8 +32,17 @@ You also need:
 ```bash
 git clone https://github.com/MaheshPulivarthi18/NightShift.git
 cd NightShift
-cp .env.example .env
+uv run nightshift setup
 ```
+
+`setup` checks the tools above, creates `.env`, asks for the keys it lacks and tries each one, then does every step
+below and the web app build. It takes several minutes the first time, and its output is kept in `setup.log`. It is
+safe to run again: after an error it repeats what is needed. `uv run nightshift setup --check` only looks at the tools
+and keys, for example when a key may have expired. Then go to [step 3](#3-build-and-start-the-web-app) and run `serve`.
+
+### By hand
+
+Copy the settings first: `cp .env.example .env`.
 
 Fill in `.env`: `OPENROUTER_API_KEY`, `GITHUB_TOKEN` and `NIGHTSHIFT_GITHUB_LOGIN` (your GitHub
 username). Keys live only in `.env`, which git ignores.
@@ -142,9 +151,7 @@ understanding check), `chat`, `cartographer`, `scout`, `briefer`, `relevance`, `
 
 ```bash
 git pull
-uv sync
-uv run alembic upgrade head          # new tables or columns, if any
-cd frontend && npm install && npm run build && cd ..
+uv run nightshift setup              # new packages, tables and the web app
 ```
 
 Then restart `nightshift serve`. Until you do, every page shows a banner saying the server runs older
@@ -156,7 +163,7 @@ code than the checkout.
 | --- | --- |
 | `connection refused` on port 5432 | `docker compose up -d`, then wait for the healthcheck (`docker compose ps`) |
 | A model call fails with 402 | Your OpenRouter key is out of credit or over its limit; raise it at openrouter.ai |
-| A model call fails with 401 or 403 | `OPENROUTER_API_KEY` is missing or wrong in `.env` |
+| A model call fails with 401 or 403 | `OPENROUTER_API_KEY` is missing, wrong or expired: `uv run nightshift setup --check` says which key it is |
 | A sandbox fails to start because its image is missing | `uv run nightshift sandbox build` |
 | A repo's setup is "blocked" | Read the reason on the Repos page; pass working commands to `nightshift sandbox try` |
 | Its tests need a database | PostgreSQL and Redis run inside the sandbox when the Setup agent asks for them (`services`); press **Set up again** on the repo's Knowledge tab for a repo set up before this. Other services (MySQL, Kafka, …) still block the setup |

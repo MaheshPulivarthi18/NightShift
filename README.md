@@ -25,8 +25,10 @@ It never merges, never force-pushes and never posts without a click from you.
 > **Status:** pre-release, used daily. Of the 9 pull requests it has made to other people's projects,
 > 3 are merged (for example [laya#62](https://github.com/aayushch/laya/pull/62)), 3 approved and 3
 > waiting, none rejected, usually for under $1 each. The PR checker has been scored against
-> maintainers' own decisions on pydantic, opentelemetry-python and opentelemetry-go-contrib
-> (`nightshift bench`): it rarely blocks a PR maintainers merged, but still misses many they reject.
+> maintainers' own decisions in 7 repos
+> (`nightshift bench`): on 78 decided PRs it let 41 of 48 merged ones through and
+> blocked 16 of 30 rejected ones, 6 of them for reasons outside the code (an issue that was not the author's, or
+> already fixed).
 > See the [PRD](docs/PRD.md) for where it is going and the [backlog](docs/BACKLOG.md) for what is next.
 
 ## Quick start
@@ -36,14 +38,12 @@ You need Docker, Python 3.12 with [uv](https://docs.astral.sh/uv/), Node 20, the
 
 ```bash
 git clone https://github.com/MaheshPulivarthi18/NightShift.git && cd NightShift
-cp .env.example .env                      # add OPENROUTER_API_KEY, GITHUB_TOKEN, NIGHTSHIFT_GITHUB_LOGIN
-docker compose up -d                      # Postgres 16 with pgvector
-uv sync
-uv run alembic upgrade head && uv run nightshift db-setup
-uv run nightshift sandbox build           # the base image repo code runs in
-(cd frontend && npm install && npm run build)
+uv run nightshift setup                   # asks for your keys, then installs everything
 uv run nightshift serve                   # open the link it prints
 ```
+
+`setup` checks your tools and keys, then starts Postgres, creates the tables, and builds the web app and the
+sandbox image. Run it again at any time: after an error, or to update.
 
 The full walkthrough, every setting and common problems: **[docs/SETUP.md](docs/SETUP.md)**.
 
