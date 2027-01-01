@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator
 import httpx
 import pytest
 from sqlalchemy import select
+from web_client import BASE, signed_in
 
 from nightshift.db import session_scope
 from nightshift.web.app import app
@@ -21,7 +22,7 @@ async def client() -> AsyncIterator[httpx.AsyncClient]:
             await s.execute(select(1))
     except Exception as e:  # pragma: no cover
         pytest.skip(f"Postgres not available: {e}")
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+    async with signed_in(app) as c:
         yield c
 
 
@@ -53,9 +54,7 @@ async def test_another_origin_cannot_publish(client: httpx.AsyncClient) -> None:
 
 
 async def test_same_origin_json_reaches_the_handler(client: httpx.AsyncClient) -> None:
-    resp = await client.post(
-        f"/api/tasks/{MISSING}/publish", json={"confirm": False}, headers={"Origin": "http://test"}
-    )
+    resp = await client.post(f"/api/tasks/{MISSING}/publish", json={"confirm": False}, headers={"Origin": BASE})
     assert resp.status_code == 409  # the guard let it through; the task does not exist
 
 
@@ -68,7 +67,7 @@ async def test_an_issue_that_is_not_free_is_refused_with_the_reason(
         raise worker.TaskError(f"#{number} is not free: open PR #713 by someone references it")
 
     monkeypatch.setattr(worker, "precheck", taken)
-    resp = await client.post("/api/tasks", json={"repo": "o/r", "issue": 705}, headers={"Origin": "http://test"})
+    resp = await client.post("/api/tasks", json={"repo": "o/r", "issue": 705}, headers={"Origin": BASE})
     assert resp.status_code == 409
     assert "not free" in resp.json()["detail"]
 

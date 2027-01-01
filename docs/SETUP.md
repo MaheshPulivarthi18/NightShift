@@ -55,9 +55,14 @@ cd frontend && npm install && npm run build && cd ..
 uv run nightshift serve              # http://127.0.0.1:8000
 ```
 
+The first time in each browser, open the link `serve` prints (`uv run nightshift link` shows it again). It signs
+that browser in, because the app can publish as you: keep the link private. To sign every browser out, delete
+`~/.nightshift/web-token`.
+
 Rebuild the frontend after changing anything in `frontend/`. For UI work, run `npm run dev` in
 `frontend/` instead: it serves the app with hot reload and proxies `/api` to a running
-`nightshift serve`. `uv run nightshift serve --reload` restarts the server when Python code changes.
+`nightshift serve`. Sign in there too: open the same link with `localhost:5173` in place of
+`127.0.0.1:8000`. `uv run nightshift serve --reload` restarts the server when Python code changes.
 
 ## 4. First run
 
@@ -121,6 +126,7 @@ example `NIGHTSHIFT_CODER__MODEL`.
 | `NIGHTSHIFT_WORKTREES_DIR` | `~/.nightshift` | Where each task's change is kept as a git worktree you can open and edit (one shared clone per repo under `clones/`, one worktree per task under `worktrees/`) |
 | `NIGHTSHIFT_REPO_IMAGES_KEPT` | 2 | Sandbox images kept per repo; older ones are removed after each setup (Settings → Sandbox images) |
 | `NIGHTSHIFT_BACKUPS_DIR` | `backups` | Where `nightshift backup` and a purge write database dumps |
+| `NIGHTSHIFT_ALLOWED_HOSTS` | `[]` | Names the web app answers to besides `127.0.0.1` and `localhost`, as a JSON list |
 | `NIGHTSHIFT_TEST_DATABASE_URL` | `…/nightshift_test` beside the main database | The database the tests use (created and migrated when they run); never the main one |
 | `NIGHTSHIFT_REQUIRE_TEST_DATABASE` | empty | `1` makes the tests fail when Postgres is missing instead of skipping the ones that need it; CI sets it |
 | `NIGHTSHIFT_SANDBOX_CPUS` / `_MEMORY` / `_PIDS` | 2 / 4g / 1024 | Limits for each sandbox container |
@@ -152,6 +158,8 @@ code than the checkout.
 | A repo's setup is "blocked" | Read the reason on the Repos page; pass working commands to `nightshift sandbox try` |
 | Its tests need a database | PostgreSQL and Redis run inside the sandbox when the Setup agent asks for them (`services`); press **Set up again** on the repo's Knowledge tab for a repo set up before this. Other services (MySQL, Kafka, …) still block the setup |
 | Publishing fails with a permission error | `gh auth status`: `gh` must be logged in as you, and able to fork |
+| The web app says to open the link `serve` prints | `uv run nightshift link`, and open it in that browser |
+| A repo's setup cannot reach a server on your network | By design: a sandbox reaches the internet only, never your machine or local network |
 | The web app shows an old UI | Rebuild it: `cd frontend && npm run build` |
 | Docker runs out of disk | Remove old sandbox images: `docker image ls nightshift-repo/*`, keep the newest per repo |
 | A banner says the server runs old code | Restart `nightshift serve` (see Updating) |

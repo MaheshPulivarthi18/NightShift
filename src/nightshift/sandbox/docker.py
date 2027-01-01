@@ -3,7 +3,8 @@
 The host keeps the brain (agents, model calls, secrets); a container is the hands. A container gets
 no environment variables, no credentials and no host files except NightShift's own context scripts,
 mounted read-only. It runs as a non-root user with no Linux capabilities, under CPU, memory and
-process caps, and every command has a timeout enforced inside the container.
+process caps, and every command has a timeout enforced inside the container. It reaches the internet (to clone
+and install) but not the host, the local network or other containers (inside/isolate.py).
 
 After a repo's setup commands succeed, the container is committed as a per-repo image keyed by the
 repo's dependency files and setup commands, so the next task in that repo skips the install.
@@ -318,8 +319,26 @@ class Sandbox:
         )  # fmt: skip
         if not res.ok:
             raise SandboxError(f"Could not start a sandbox from {image}: {res.tail(800)}")
+        box = cls(name, image)
+        try:
+            await box._isolate()
+        except BaseException:
+            await box.remove()
+            raise
         log.info("sandbox_started", name=name, image=image)
-        return cls(name, image)
+        return box
+
+    async def _isolate(self) -> None:
+        """Take away the routes to the host and its networks, before anything of the repo's runs. Done from a
+        helper on the base image, never the repo's own, as the sandbox itself may not change its network."""
+        res = await _docker(
+            "run", "--rm", "--network", f"container:{self.name}", "--user", "0", "--read-only",
+            "--cap-drop", "ALL", "--cap-add", "NET_ADMIN", "--security-opt", "no-new-privileges",
+            "--volume", f"{INSIDE_DIR}:{TOOLS_MOUNT}:ro",
+            get_settings().sandbox_image, TOOLS_PYTHON, "-I", f"{TOOLS_MOUNT}/isolate.py",
+        )  # fmt: skip
+        if not res.ok:  # never run a repo's code with the host in reach
+            raise SandboxError(f"Could not cut the sandbox off from this machine's network: {res.tail(800)}")
 
     async def __aenter__(self) -> Sandbox:
         return self

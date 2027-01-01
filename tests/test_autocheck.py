@@ -7,9 +7,9 @@ import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
-import httpx
 import pytest
 from sqlalchemy import delete
+from web_client import signed_in
 
 from nightshift.config import get_settings
 from nightshift.db import PRCheck, Repo, session_scope
@@ -87,7 +87,7 @@ async def test_finished_checks_wait_until_posted_or_dismissed(repo_name: str, mo
         s.add_all(rows)
         await s.flush()
         s.add(PRCheck(repo_id=repo.id, number=1, url="u1", run_id="f", status="done", auto=True, head_sha="new"))
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+    async with signed_in(app) as client:
         mine = [c for c in (await client.get("/api/incoming-checks")).json() if c["repo"] == repo_name]
         assert [(c["number"], c["run_id"]) for c in mine] == [(1, "f")]  # the latest check of each PR only
         assert (await client.post(f"/api/pr-checks/{mine[0]['id']}/dismiss", json={})).json() == {"dismissed": True}

@@ -8,9 +8,9 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import httpx
 import pytest
 from sqlalchemy import delete
+from web_client import BASE, signed_in
 
 from nightshift.db import Item, Repo, Report, session_scope
 from nightshift.web import compare_api
@@ -58,7 +58,7 @@ async def watched() -> AsyncIterator[tuple[str, str]]:
 
 async def test_a_repo_row_has_its_reports_numbers(watched: tuple[str, str]) -> None:
     fresh, _ = watched
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+    async with signed_in(app) as c:
         rows = {r["repo"]: r for r in (await c.get("/api/compare")).json()}
     row = rows[fresh]
     assert row["pulse"]["verdict"] == "welcoming"
@@ -80,8 +80,8 @@ async def test_refresh_runs_only_missing_and_stale_reports(
         ran.append(repos)
 
     monkeypatch.setattr(compare_api, "_run_all", run_all)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
-        resp = await c.post("/api/compare/refresh", json={"stale_days": 7}, headers={"Origin": "http://test"})
+    async with signed_in(app) as c:
+        resp = await c.post("/api/compare/refresh", json={"stale_days": 7}, headers={"Origin": BASE})
     queued = resp.json()["queued"]
     assert stale in queued and fresh not in queued
     assert compare_api._refresh[stale] == "queued"

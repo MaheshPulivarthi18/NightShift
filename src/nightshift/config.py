@@ -161,6 +161,9 @@ class Settings(BaseSettings):
     embedding_model: str = "BAAI/bge-small-en-v1.5"
     embedding_dim: int = 384
 
+    # Names the web app answers to besides 127.0.0.1 and localhost (web/access.py), e.g. '["nightshift.lan"]'
+    allowed_hosts: list[str] = []
+
     reports_dir: str = "reports"
     worktrees_dir: str = "~/.nightshift"  # each task's change as a checkout you can open (worker/worktree.py)
     backups_dir: str = "backups"  # database dumps taken before a purge (`nightshift backup`)

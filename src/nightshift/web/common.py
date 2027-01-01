@@ -1,7 +1,7 @@
 """Shared by the API routers: Markdown rendering and the guard on every call that changes something.
 
-The server has no login and binds to 127.0.0.1. A call that changes state must come from the app
-itself: a JSON body (a cross-site form cannot send one without a CORS preflight this server never
+Who may call the API at all is decided in access.py. On top of that, a call that changes state must come from
+the app itself: a JSON body (a cross-site form cannot send one without a CORS preflight this server never
 answers) and, when the browser sends them, a same-origin Origin and Sec-Fetch-Site.
 
 Reports, chats and plans contain text written on GitHub or by models, so Markdown is rendered and

@@ -7,9 +7,9 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import httpx
 import pytest
 from sqlalchemy import delete, select
+from web_client import signed_in
 
 from nightshift.db import Repo, Task, session_scope
 from nightshift.sandbox import docker
@@ -74,7 +74,7 @@ async def test_archive_waits_for_a_run_to_stop(repo: Repo) -> None:
 async def test_archived_tasks_leave_the_board(repo: Repo) -> None:
     task_id = await _task(repo, "ready", None)
     await archive(task_id, True)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+    async with signed_in(app) as c:
         board = {t["id"] for t in (await c.get("/api/tasks")).json()}
         shelf = {t["id"] for t in (await c.get("/api/tasks?archived=true")).json()}
     assert task_id not in board and task_id in shelf
@@ -82,7 +82,7 @@ async def test_archived_tasks_leave_the_board(repo: Repo) -> None:
 
 async def test_a_removed_repo_keeps_its_history_and_comes_back(repo: Repo) -> None:
     task_id = await _task(repo, "ready", None)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+    async with signed_in(app) as c:
         listed = await c.post(f"/api/repos/{repo.full_name}/remove", json={}, headers=JSON)
         assert repo.full_name not in {r["full_name"] for r in listed.json()}
         async with session_scope() as s:
