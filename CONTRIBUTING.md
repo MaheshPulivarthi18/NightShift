@@ -55,7 +55,12 @@ uv run mypy src                        # types
 cd frontend && npm run typecheck       # frontend types
 ```
 
-Tests never call a real model: `tests/fake_openrouter.py` stands in for OpenRouter. They use their own
+CI (`.github/workflows/ci.yml`) runs all of these on every pull request, plus the sandbox tests against real
+containers. Without Postgres or the sandbox image, the tests that need them are skipped on your machine; in CI
+a missing database fails the run.
+
+Tests never call a real model: `tests/fake_openrouter.py` stands in for OpenRouter, and the keys in
+your `.env` are replaced with fake ones. They use their own
 database, `nightshift_test` beside the main one, created and migrated when the run starts, so they never
 touch your tasks, runs or spend. They never start real sandboxes or post to GitHub either: those are
 faked. A bug fix comes with a test that fails without the fix and passes with it.
