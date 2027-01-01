@@ -213,7 +213,9 @@ async def test_gate_2_follows_up_with_drafted_replies_and_posts_them(
         sent["message"] = message
         return "u"
 
-    async def post(repo: Any, number: int, comments: list[ReviewComment], replies: dict[str, str]) -> list[str]:
+    async def post(
+        repo: Any, number: int, comments: list[ReviewComment], replies: dict[str, str], on_posted: Any
+    ) -> list[str]:
         sent["replies"] = replies
         return ["https://github.com/o/r/pull/9#r1"]
 
@@ -261,7 +263,9 @@ async def test_reply_only_drafts_without_a_run_and_posts_the_edits(
         sent["change"] = change
         return {c.id: "Thanks!" for c in comments}
 
-    async def post(repo: Any, number: int, comments: list[ReviewComment], replies: dict[str, str]) -> list[str]:
+    async def post(
+        repo: Any, number: int, comments: list[ReviewComment], replies: dict[str, str], on_posted: Any
+    ) -> list[str]:
         sent["replies"] = replies
         return ["https://github.com/o/r/issues/765#c1"]
 

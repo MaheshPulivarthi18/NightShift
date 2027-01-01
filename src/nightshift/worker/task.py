@@ -22,6 +22,7 @@ import json
 import re
 import shlex
 import time
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -36,7 +37,7 @@ from nightshift.config import get_settings
 from nightshift.context import archmap
 from nightshift.context.change import change_context
 from nightshift.context.change import to_markdown as change_markdown
-from nightshift.db import LLMCall, Repo, RepoContext, Task, session_scope
+from nightshift.db import LLMCall, Repo, RepoContext, Task, TaskBusy, session_scope, task_lock
 from nightshift.github import GitHubClient, GitHubError, ci_failures
 from nightshift.health.agents import RepoBrief
 from nightshift.health.graph import repo_brief
@@ -1150,6 +1151,35 @@ async def claim(task_id: int, *, confirm: bool) -> str:
     return url
 
 
+PUBLISH_WAIT_SECONDS = 60  # how long a second publish of the same task waits for the first
+
+
+@contextlib.asynccontextmanager
+async def _one_publish(task_id: int) -> AsyncIterator[None]:
+    """One at a time per task. A second click waits, then reads the task again and finds it published."""
+    try:
+        async with task_lock(task_id, PUBLISH_WAIT_SECONDS):
+            yield
+    except TaskBusy as e:
+        raise TaskError(f"Task {task_id} is still being published. Look again in a minute.") from e
+
+
+async def _post_replies(
+    task: Task, repo: Repo, number: int, comments: list[feedback.ReviewComment], texts: dict[str, str]
+) -> list[str]:
+    """Post the replies an earlier attempt did not get to. Returns the URLs of all of them."""
+    sent: dict[str, str] = dict(task.result.get("replies_sent") or {})
+    before = list(sent.values())
+
+    async def keep(ids: list[str], url: str) -> None:
+        sent.update(dict.fromkeys(ids, url))
+        await _save(task, result={**task.result, "replies_sent": dict(sent)})
+
+    left = [c for c in comments if c.id not in sent]
+    posted = await feedback.post_replies(repo, number, left, texts, on_posted=keep)
+    return [url for url in dict.fromkeys([*before, *posted]) if url]
+
+
 # What Gate 2 lets the operator change before publishing.
 GATE2_EDITS = ("title", "body", "commit_message", "attribution", "branch")
 
@@ -1165,7 +1195,20 @@ async def gate2(
 ) -> dict[str, Any]:
     """Prepare the PR on the current upstream branch and show exactly what would go out: title, body,
     commit message with its attribution line, branch. `edits` change any of those (kept for next time);
-    `remember` stores the attribution and branch prefix for this repo. With `confirm`, push and open it."""
+    `remember` stores the attribution and branch prefix for this repo. With `confirm`, push and open it. When
+    that fails half way, confirming again continues from what GitHub already has."""
+    async with _one_publish(task_id):  # a dry run too: both build the change in the same folder
+        return await _gate2(task_id, confirm, edits, remember, replies, post_replies)
+
+
+async def _gate2(
+    task_id: int,
+    confirm: bool,
+    edits: dict[str, str] | None,
+    remember: bool,
+    replies: dict[str, str] | None,
+    post_replies: bool,
+) -> dict[str, Any]:
     task, repo = await load_task(task_id)
     if task.status != "ready":
         raise TaskError(f"Task {task_id} is {task.status}; only a ready task can be published.")
@@ -1287,6 +1330,9 @@ async def _follow_up(
         # The comments asked no code change (a question, a confirmation): answer them, push nothing.
         return await _replies_only(task, repo, pr.number, addressing, info, confirm, replies, post_replies)
     info["files"] = prepared.files
+    if not prepared.files:
+        info["warnings"] = ["This change is already on the pull request, from an earlier try. Publishing again "
+                            "pushes nothing and finishes the rest."]  # fmt: skip
     drafted: dict[str, str] = dict(task.result.get("replies") or {})
     if addressing and not drafted:
         change = (await publish._run("git", "diff", "--cached", cwd=Path(prepared.workdir))) or ""
@@ -1302,10 +1348,10 @@ async def _follow_up(
     await publish.push_follow_up(repo, task, pr, prepared, message=publish.with_attribution(message, attribution))
     if "body" in edits:
         await publish.update_body(repo, pr, edits["body"])
-    posted = await feedback.post_replies(repo, pr.number, addressing, drafted) if post_replies else []
+    posted = await _post_replies(task, repo, pr.number, addressing, drafted) if post_replies else []
     done = sorted({*task.result.get("addressed", []), *(c.id for c in addressing)})
     result = {**task.result, "published_diff": task.diff, "follow_up_message": None, "addressed": done,
-              "addressing": [], "replies": {}, "reply_urls": posted}  # fmt: skip
+              "addressing": [], "replies": {}, "replies_sent": {}, "reply_urls": posted}  # fmt: skip
     await _save(task, status="published", result=result)
     return info | {"published": True, "reply_urls": posted}
 
@@ -1330,9 +1376,10 @@ async def _replies_only(
              "replies": [c.model_dump() | {"text": drafted.get(c.id, "")} for c in addressing]}  # fmt: skip
     if not confirm:
         return info
-    posted = await feedback.post_replies(repo, number, addressing, drafted) if post_replies else []
+    posted = await _post_replies(task, repo, number, addressing, drafted) if post_replies else []
     done = sorted({*task.result.get("addressed", []), *(c.id for c in addressing)})
-    result = {**task.result, "addressed": done, "addressing": [], "replies": {}, "reply_urls": posted}
+    result = {**task.result, "addressed": done, "addressing": [], "replies": {}, "replies_sent": {},
+              "reply_urls": posted}  # fmt: skip
     await _save(task, status="published", result=result)
     return info | {"published": True, "reply_urls": posted}
 
@@ -1352,6 +1399,11 @@ async def draft_reply_only(task_id: int, comment_ids: list[str]) -> list[dict[st
 
 async def post_reply_only(task_id: int, replies: dict[str, str]) -> list[str]:
     """Post the operator's approved replies (from draft_reply_only), with their gh login."""
+    async with _one_publish(task_id):
+        return await _post_reply_only(task_id, replies)
+
+
+async def _post_reply_only(task_id: int, replies: dict[str, str]) -> list[str]:
     task, repo = await load_task(task_id)
     pending = task.result.get("reply_only") or {}
     comments = [feedback.ReviewComment.model_validate(c) for c in pending.get("comments", [])]
@@ -1360,11 +1412,12 @@ async def post_reply_only(task_id: int, replies: dict[str, str]) -> list[str]:
     texts = {c.id: (replies.get(c.id) if c.id in replies else pending["replies"].get(c.id, "")) for c in comments}
     number = int(str(task.result["pr_url"]).rstrip("/").rsplit("/", 1)[-1])
     try:
-        posted = await feedback.post_replies(repo, number, comments, {k: v or "" for k, v in texts.items()})
+        posted = await _post_replies(task, repo, number, comments, {k: v or "" for k, v in texts.items()})
     except publish.PublishError as e:
         raise TaskError(str(e)) from e
     done = sorted({*task.result.get("addressed", []), *(c.id for c in comments if (texts.get(c.id) or "").strip())})
-    await _save(task, result={**task.result, "addressed": done, "reply_only": {}, "reply_urls": posted})
+    await _save(task, result={**task.result, "addressed": done, "reply_only": {}, "replies_sent": {},
+                             "reply_urls": posted})  # fmt: skip
     return posted
 
 
