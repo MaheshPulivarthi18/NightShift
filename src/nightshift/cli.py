@@ -848,6 +848,8 @@ def task_publish(
         typer.echo(f"Branch {info['branch']} on {info['base']} @ {info['head'][:7]}; files: {', '.join(info['files'])}")
         for b in info["blockers"]:
             typer.echo(f"BLOCKED: {b}")
+        for w in info["warnings"]:
+            typer.echo(f"Warning: {w}")
         if info["drift"]:
             typer.echo("BLOCKED: upstream changed " + ", ".join(info["drift"]) + " since the fix was verified")
         typer.echo(f"\n# {info['title']}\n\n{info['body']}")

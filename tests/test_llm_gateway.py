@@ -92,7 +92,9 @@ async def test_records_billed_cost_and_caches_verdict(repo_id: int) -> None:
 
     user = "repeat-" + uuid.uuid4().hex
     await _ask(gw, user)
+    gw.last_model = "another/model"  # a different agent's call in between
     await _ask(gw, user)
+    assert gw.last_model == "anthropic/claude-opus-5.5"  # the model that gave the saved answer
     assert len(fake.bodies) == 2  # the third call is served from the verdict cache
 
 
