@@ -451,3 +451,93 @@ async def test_only_someone_elses_pr_gets_the_severity_rules() -> None:
             untrusted=untrusted,
         )  # fmt: skip
     assert asked == [reviewer.REVIEWER_SYSTEM + reviewer.PR_SEVERITY, reviewer.REVIEWER_SYSTEM]
+
+
+# ---------- a wrong test command says nothing about the PR ----------
+
+WRONG_PATH = (  # otel-python-contrib #5321, merged with green CI
+    "collected 0 items\n\n============================ no tests ran in 0.00s =============================\n"
+    "py312-test-opentelemetry-instrumentation-wsgi: exit 4 (1.91 seconds) /work/repo> pytest /work/repo/x -q\n"
+    "  evaluation failed :( (5.02 seconds)\nERROR: file or directory not found: tests/test_getter.py\n"
+)
+WRONG_ENV = (  # otel-python-contrib #5591, merged with green CI
+    "py312-test-sqlalchemy: Exception running subprocess [Errno 2] No such file or directory: 'pytest'\n"
+    "  py312-test-sqlalchemy: FAIL code 2 (0.01=setup[0.01]+cmd[0.00] seconds)\n  evaluation failed :( (0.39 seconds)"
+)
+
+
+@pytest.mark.parametrize(
+    ("output", "why"), [(WRONG_PATH, "file or directory not found"), (WRONG_ENV, "Exception running subprocess")]
+)
+def test_a_command_that_ran_no_test_does_not_block(output: str, why: str) -> None:
+    check, report = _checked(output, output)
+    assert not report.must and why in report.should[0]
+    assert check.report().startswith("Verification INCOMPLETE.")
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("2 failed in 0.3s", WRONG_PATH),  # the tests ran without the PR: the PR may have broken the run
+        (WRONG_PATH, "1 failed, 3 passed in 0.3s"),
+        (
+            "1 error in 0.1s\nImportError: cannot import name 'x'",
+            "1 error in 0.1s\nImportError: cannot import name 'x'",
+        ),
+    ],
+)
+def test_a_failure_of_tests_that_ran_still_blocks(before: str, after: str) -> None:
+    assert _checked(before, after)[1].must == ["The targeted test FAILS with the fix."]
+
+
+class _Box:
+    """A sandbox where nothing changed but one test and one source file; only the git questions are answered."""
+
+    async def exec(self, command: str, **_: Any) -> Any:
+        from types import SimpleNamespace
+
+        out = "a.py\ntests/t.py\n" if "--name-only" in command else ""
+        return SimpleNamespace(stdout=out, ok=True)
+
+
+@pytest.mark.parametrize(
+    ("better", "ran"),
+    [
+        ("pytest pkg/tests/t.py", ["pytest tests/t.py", "pytest pkg/tests/t.py"]),
+        ("", ["pytest tests/t.py"]),  # no better command: the first result stands
+        ("pytest tests/t.py", ["pytest tests/t.py"]),  # the same one is not run again
+    ],
+)
+async def test_a_wrong_command_is_corrected_once(monkeypatch: pytest.MonkeyPatch, better: str, ran: list[str]) -> None:
+    commands: list[str] = []
+    asked: list[str] = []
+
+    async def check_fix(_: Any, __: str, command: str, reproduction: Any = None) -> FixCheck:
+        commands.append(command)
+        good = command.startswith("pytest pkg/")
+        return FixCheck(
+            passed=good, test_files=["tests/t.py"], source_files=["a.py"],
+            fails_without_fix=_tail("1 failed in 1s" if good else WRONG_PATH),
+            passes_with_fix=_tail("1 passed in 1s", ok=True) if good else _tail(WRONG_PATH),
+            problems=[] if good else ["the targeted test FAILS with the fix"],
+        )  # fmt: skip
+
+    async def check_suites(*_: Any) -> None:
+        return None
+
+    async def correct(command: str, output: str) -> str:
+        asked.append(command)
+        assert "file or directory not found" in output
+        return better
+
+    monkeypatch.setattr(prcheck, "check_fix", check_fix)
+    monkeypatch.setattr(prcheck, "check_suites", check_suites)
+    plan = prcheck.CheckPlan(targeted_command="pytest tests/t.py")
+    check = await prcheck._verify(_Box(), "base", plan, [], [], None, correct)  # type: ignore[arg-type]
+    assert commands == ran and asked == ["pytest tests/t.py"]
+    assert check.passed is (len(ran) == 2)
+
+
+def test_the_words_that_find_the_repos_own_test_setup() -> None:
+    files = ["instrumentation/opentelemetry-instrumentation-wsgi/tests/test_getter.py", "tests/test_a.py"]
+    assert prcheck.config_terms(files) == ["instrumentation", "opentelemetry-instrumentation-wsgi", "wsgi"]

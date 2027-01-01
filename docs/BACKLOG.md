@@ -59,7 +59,19 @@ maintainers rejected, partly because the sandbox runs 3 of pydantic's 257 test f
       opentelemetry-go-contrib #8879 (closed) let through. Still wrong: awslabs/mcp #5098, pydantic #14105.
 - [x] M11. A linked issue a person closed as not planned is a must-fix, without a model call (0 merged, 19 closed of
       1,608). Most such issues were closed within the hour the PR was, so it seldom warns early.
-- [ ] M12. A fresh sample: no PR used to write M8 to M11, so the gain is measured on PRs the checker has not seen.
+- [x] M12. A fresh sample (2027-01-01): the 2 most recent merged and 2 most recent rejected PRs from each of 5 repos the
+      checker had never judged; list and scoring fixed first. 17 of 20 checked for $2.84 (3 skipped for budget): right
+      on 10 of 17. Merged let through 7 of 10; rejected blocked 3 of 7. All 3 wrong blocks said "the targeted test
+      FAILS" while the PR's own CI passed: M13 twice, M14 once. Small sample: a rough estimate.
+- [x] M13. A test command that ran no test, with and without the PR (a wrong path or tox environment), is corrected
+      once from its error and the repo's test configuration; if it still cannot start, that is advice, not a block.
+      Live: otel-python-contrib #5321's tests now run (3 fail without the PR, 72 pass with it); #5591's still cannot
+      start and no longer block.
+- [ ] M14. Tests that fail in the sandbox whatever the PR does: asyncpg #1323 was blocked for them. Compare failures by
+      test name, with and without the PR, for unittest as well as pytest.
+- [ ] M15. A test suite that hangs (asyncpg's, without the PR) waits for the whole command limit: stop it once it has
+      been silent and idle for some minutes.
+- [ ] M16. A reproduction that cannot import the project is reported as "still fails with the PR" (both PRs in M13).
 - [ ] M7. The GitHub App, once M5 shows maintainers use the checks.
 
 **Contributors**

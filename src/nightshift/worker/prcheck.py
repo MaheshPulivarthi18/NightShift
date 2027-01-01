@@ -23,6 +23,7 @@ import json
 import re
 import shlex
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -75,6 +76,15 @@ CANNOT_RUN = re.compile(
     r"|failed to load config|not installed|error while loading shared libraries|Failed to spawn",
     re.I,
 )
+# The test runner stopped before any test: a wrong path, test id, option or tox environment in the command itself.
+NEVER_STARTED = re.compile(
+    r"^.*(no tests ran in|ERROR: file or directory not found|ERROR: not found:|unrecognized arguments"
+    r"|Exception running subprocess|provided environments not found|Missing script:).*$",
+    re.I | re.M,
+)
+# Where a repo says how its tests are run
+RUNNER_FILES = ("tox.ini", "noxfile.py", "Makefile", "justfile", "package.json", "pyproject.toml", "setup.cfg")
+COMMON_FOLDERS = {"test", "tests", "src", "lib", "unit", "integration", "packages", "pkg"}
 COUNT = re.compile(r"\b(\d+) (failed|passed|error)s?\b")
 ERROR_ID = re.compile(r"^ERROR (\S+)", re.M)
 CONVENTIONAL = re.compile(r"^\w+(\([^)]*\))?!?: \S")
@@ -400,6 +410,55 @@ async def plan_check(
     )  # fmt: skip
 
 
+class TestCommand(BaseModel):
+    command: str = Field(
+        description="The corrected command, from the repo root. Empty if these tests cannot be run with this setup"
+    )
+
+
+COMMAND_SYSTEM = f"""A test command written for a pull request stopped before it ran any test, with and without the pull request, so the command is wrong. Correct it. It runs from the repo root, in a sandbox with the repo set up by the environment's commands.
+
+- Run only the listed test files, with the repo's own runner. Their paths are from the repo root.
+- Read the output: a path may be missing its folder, or an environment or script name may not exist. Use only names the repo's configuration shows.
+- Empty if it cannot be run with this setup.
+
+{UNTRUSTED_RULE}"""
+
+
+def config_terms(tests: list[str]) -> list[str]:
+    """Words to look for in the repo's test configuration: the folders the tests are in, and the last part of each
+    (opentelemetry-instrumentation-wsgi is "wsgi" in its tox.ini)."""
+    terms: list[str] = []
+    for path in tests:
+        for folder in path.split("/")[:-1]:
+            if folder.lower() not in COMMON_FOLDERS:
+                terms += [folder, re.split(r"[-_]", folder)[-1]]
+    return [t for t in dict.fromkeys(terms) if len(t) >= 3][:8]
+
+
+async def correct_command(
+    llm: LLMGateway, box: Sandbox, pr: PullRequest, env: Environment, command: str, output: str
+) -> str:
+    """One try at a test command that runs, from its error and what the repo's own configuration says."""
+    tests = [f for f in pr.files if is_test_path(f)]
+    config = ""
+    if terms := config_terms(tests):
+        words = " ".join(f"-e {shlex.quote(t)}" for t in terms)
+        found = await box.exec(f"grep -nHiF {words} -- {' '.join(RUNNER_FILES)} 2>/dev/null | cut -c1-240 | head -60")
+        config = found.stdout
+    user = (
+        "Environment test commands (proven in the sandbox):\n" + "\n".join(f"- {c}" for c in env.test_commands)
+        + f"\n\nThe command that ran no test:\n{command}\n\n<untrusted_github_data>\n<output>\n{output[-2500:]}\n</output>\n"
+        f"<test_files>\n{chr(10).join(tests)}\n</test_files>\n"
+        f"<test_configuration>\n{config}\n</test_configuration>\n</untrusted_github_data>"
+    )  # fmt: skip
+    answer = await llm.parse(
+        agent="pr_checker", cfg=get_settings().pr_checker, system=COMMAND_SYSTEM, user=user, schema=TestCommand,
+        cache_key_parts=(pr.head_sha,), label=f"PR #{pr.number}: test command",
+    )  # fmt: skip
+    return answer.command.strip()
+
+
 async def _fetch_pr(box: Sandbox, pr: PullRequest) -> tuple[str, str, str]:
     """Fetch the PR without checking it out: GitHub's merge preview (what CI tests), or its head when it
     conflicts with the base branch. A closed or merged PR is checked as it was decided: its head against the
@@ -460,7 +519,15 @@ async def run_checks(pr: PullRequest, report: Report, llm: LLMGateway, repo: Rep
                 if not (res := await box.exec(command, show=command, note="setup, with the PR")).ok:
                     report.must.append(f"Setup fails with this PR: `{command}`: {res.tail(300).strip()}")
                     return patch
-        check = await _verify(box, base_commit, plan, suites, baseline, repro)
+
+        async def correct(command: str, output: str) -> str:
+            try:
+                return await correct_command(llm, box, pr, env, command, output)
+            except MODEL_ERRORS as e:  # the tests are then reported as not run, which is true
+                log.warning("test_command_not_corrected", pr=pr.number, error=_short(e))
+                return ""
+
+        check = await _verify(box, base_commit, plan, suites, baseline, repro, correct)
         report.verification = verification_summary(check)
         _findings(check, report, repro, plan.intent)
         pack, _ = change_markdown(await change_context(box, base_commit), budget_tokens=6000)
@@ -496,12 +563,17 @@ async def _verify(
     suites: list[str],
     baseline: list[CommandResult],
     repro: dict[str, str] | None,
+    correct: Callable[[str, str], Awaitable[str]],
 ) -> FixCheck:
     names = [f for f in (await box.exec(f"git diff --name-only {shlex.quote(base)}")).stdout.splitlines() if f]
     if names and all(is_doc_path(f) for f in names):
         check = await check_docs(box, base)
     elif plan.targeted_command.strip():
         check = await check_fix(box, base, plan.targeted_command, reproduction=repro)
+        if check.passes_with_fix and _never_started(check):
+            better = await correct(plan.targeted_command, check.passes_with_fix.tail)
+            if better and better != plan.targeted_command.strip():
+                check = await check_fix(box, base, better, reproduction=repro)
     else:
         check = FixCheck(passed=False, test_files=[f for f in names if is_test_path(f)],
                          source_files=[f for f in names if not is_test_path(f)])  # fmt: skip
@@ -524,12 +596,31 @@ def _all_skipped(r: CommandResult | None) -> bool:
     return bool(r and ONLY_SKIPPED.search(r.tail) and not RAN_SOMETHING.search(r.tail))
 
 
+def _never_started(check: FixCheck) -> str | None:
+    """The line that says why the command ran no test, both with and without the PR (otel-python-contrib #5321 and
+    #5591 were blocked for a wrong path and a wrong tox environment). Only with the PR, it can be the PR's fault."""
+    runs = (check.fails_without_fix, check.passes_with_fix)
+    why = ""
+    for r in runs:
+        if r is None or r.ok or r.timed_out or RAN_SOMETHING.search(r.tail):
+            return None
+        if r.exit_code in (126, 127):
+            why = next((x for x in r.tail.splitlines() if x.strip()), f"exit {r.exit_code}").strip()
+        elif lines := [m.group(0).strip() for m in NEVER_STARTED.finditer(r.tail)]:
+            why = next((x for x in lines if "no tests ran" not in x), lines[0])  # the reason rather than the result
+        else:
+            return None
+    return why
+
+
 def _could_not_run(check: FixCheck) -> str | None:
     """Why the PR's own tests could not run here at all (a missing tool or package, or every test skipped), or
     None when they ran. Failing the same way with and without the PR is a result, not this: the fix did not work."""
     before, after = check.fails_without_fix, check.passes_with_fix
     if _all_skipped(before) and _all_skipped(after):
         return "every test was skipped, e.g. a tool they need is missing"
+    if reason := _never_started(check):
+        return reason
     if after and after.exit_code in (126, 127):  # the command itself could not start (go-contrib #10019 got
         # `.venv/bin/go test`, a Python habit in a Go repo): nothing was tested, so nothing failed
         return next((x for x in after.tail.splitlines() if x.strip()), f"exit {after.exit_code}").strip()
