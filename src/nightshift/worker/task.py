@@ -31,7 +31,7 @@ import structlog
 from sqlalchemy import func, select, update
 from sqlalchemy.engine import CursorResult
 
-from nightshift import events, outcomes
+from nightshift import budget, events, outcomes
 from nightshift.catalog import ModelConfigError
 from nightshift.config import get_settings
 from nightshift.context import archmap
@@ -144,6 +144,12 @@ async def cost_warning(task: Task) -> str | None:
         ).all()
     top = f"; most of it {rows[0][0]} (${rows[0][2]:.2f} over {rows[0][1]} calls)" if rows else ""
     return f"This task cost ${spent:.2f}, {spent / expected:.1f}x the ${expected:.2f} expected for its size{top}."
+
+
+async def budget_warning(task: Task) -> str | None:
+    """For Gate 1 and before a run: the money left may not cover what a task of this size usually costs."""
+    size = (task.plan or {}).get("size", "")
+    return await budget.run_warning(size, planner.SIZE_COST.get(size, 0.0), await task_cost(task))
 
 
 async def task_cost(task: Task) -> float:

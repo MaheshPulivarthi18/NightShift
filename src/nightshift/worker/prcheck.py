@@ -29,7 +29,7 @@ from typing import Literal
 import structlog
 from pydantic import BaseModel, Field
 
-from nightshift import events
+from nightshift import budget, events
 from nightshift.catalog import ModelConfigError
 from nightshift.config import get_settings
 from nightshift.context.change import change_context
@@ -561,7 +561,10 @@ async def check_pr(url: str, run_id: str | None = None, *, auto: bool = False) -
         await s.flush()
         row_id = row.id
     await events.start_run(run_id, repo.id)
-    llm = LLMGateway(run_id, repo.id, run_budget_usd=get_settings().pr_check_budget_usd)
+    cap = get_settings().pr_check_budget_usd
+    if auto:  # never past the automatic checks' share of the day
+        cap = min(cap, await budget.auto_checks_left())
+    llm = LLMGateway(run_id, repo.id, run_budget_usd=cap)
     report = Report(pr=pr)
     try:
         if pr.state != "open":

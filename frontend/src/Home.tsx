@@ -37,6 +37,7 @@ export function SyncBar() {
           ? `GitHub unreachable since ${ago(st.github_down_since)}: jobs wait for it`
           : running ? "Checking GitHub…" : st?.error ? "Last check failed" : st?.at ? `Checked GitHub ${ago(st.at)}` : "Not checked yet"}
       </span>
+      {st?.checks_paused && <span className="warn-text">New PRs are not being checked: {st.checks_paused}</span>}
       <button className="ghost small" onClick={now} disabled={!!running}>Sync now</button>
     </span>
   );

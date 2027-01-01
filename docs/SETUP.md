@@ -101,11 +101,12 @@ example `NIGHTSHIFT_CODER__MODEL`.
 | `GITHUB_TOKEN` | (required) | Read-only token for GitHub data |
 | `NIGHTSHIFT_GITHUB_LOGIN` | empty | Your login, so your own PRs and assignments are not treated as someone else's claim |
 | `NIGHTSHIFT_DATABASE_URL` | local Postgres from `docker-compose.yml` | Database connection |
-| `NIGHTSHIFT_DAILY_BUDGET_USD` | 1.25 | Daily spend cap |
+| `NIGHTSHIFT_DAILY_BUDGET_USD` | 5 | Daily spend cap for everything, counted in UTC days |
 | `NIGHTSHIFT_MONTHLY_BUDGET_USD` | 40 | Monthly spend cap |
 | `NIGHTSHIFT_TASK_BUDGET_USD` | 5 | Cap per fix; a task that hits it stops with its work saved |
 | `NIGHTSHIFT_TASK_MINUTES` | 30 | Time limit per fix |
 | `NIGHTSHIFT_PR_CHECK_BUDGET_USD` | 1.5 | Cap per checked PR |
+| `NIGHTSHIFT_AUTO_CHECK_DAILY_BUDGET_USD` | 1.5 | What PR checks started by the sync may use of the daily cap; PRs past it are checked the next day |
 | `NIGHTSHIFT_SETUP_BUDGET_USD` | 1.0 | Cap for setting up one repo |
 | `NIGHTSHIFT_<AGENT>__MODEL` | see `nightshift models` | First model an agent tries (any OpenRouter id) |
 | `NIGHTSHIFT_<AGENT>__LADDER` | see `nightshift models` | Models tried next, as a JSON list |

@@ -135,14 +135,16 @@ class Settings(BaseSettings):
     github_outage_seconds: int = 300
     # Repos with auto_check: new open PRs checked per repo per sync, newest first (each costs about $0.15)
     auto_check_per_sync: int = 3
+    # Their own share of the daily cap, so incoming PRs cannot use up the day's money for your fixes
+    auto_check_daily_budget_usd: float = 1.5
     watchlist_max: int = 30  # repos on the watchlist; adding one past it is refused (CLI and web)
     sandbox_cpus: float = 2.0
     sandbox_memory: str = "4g"
     sandbox_pids: int = 1024
     sandbox_command_timeout: int = 900  # seconds per command
 
-    # Hard spend caps, checked before every model call.
-    daily_budget_usd: float = 1.25
+    # Hard spend caps, checked before every model call. A day has room for one task at its own cap.
+    daily_budget_usd: float = 5.0
     monthly_budget_usd: float = 40.0
     per_report_budget_usd: float = 5.0
 

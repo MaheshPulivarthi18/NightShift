@@ -25,7 +25,7 @@ from nightshift.github import GitHubClient, GitHubError
 from nightshift.web.api import _environment_view, _iso, _repo
 from nightshift.web.common import Guard
 from nightshift.web.tasks_api import STAGES, ci_failing, fixed_open
-from nightshift.worker import sync
+from nightshift.worker import autocheck, sync
 from nightshift.worker.onboard import BRIEF, NOTES
 from nightshift.worker.setup_agent import ENVIRONMENT, RECIPE, Environment, load_recipe
 
@@ -247,7 +247,8 @@ async def repo_stats(owner: str, name: str) -> dict[str, Any]:
 @router.get("/sync")
 async def sync_status() -> dict[str, Any]:
     """When GitHub was last checked for feedback on your published PRs, and what was found."""
-    return {**sync.status, "minutes": get_settings().sync_minutes, "github_down_since": github.outage["since"]}
+    return {**sync.status, "minutes": get_settings().sync_minutes, "github_down_since": github.outage["since"],
+            "checks_paused": autocheck.status["paused"]}  # fmt: skip
 
 
 @router.post("/sync", dependencies=[Guard])
