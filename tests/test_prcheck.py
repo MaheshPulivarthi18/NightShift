@@ -147,12 +147,13 @@ def test_what_a_pr_is_decides_whether_its_tests_must_fail_without_it() -> None:
                   "these passed before the change and fail now: pytest -q"],
     )  # fmt: skip
     report = Report(pr=_pr())
+    suspect = check.problems[:1]  # read before the call, which drops what it explains
     prcheck._findings(check, report, None, intent="refactor")
     assert report.must == ["These passed before the change and fail now: pytest -q."]  # a regression still blocks
     assert "The PR's tests pass with and without its source changes, as a refactor should." in report.passed
     assert any(s.startswith("The checker's reproduction of the linked issue still fails") for s in report.should)
     fix = Report(pr=_pr())
-    prcheck._findings(check.model_copy(update={"problems": check.problems[:1]}), fix, None, intent="fix")
+    prcheck._findings(check.model_copy(update={"problems": suspect}), fix, None, intent="fix")
     assert fix.must == ["The targeted test PASSES without the fix, so it does not reproduce the issue."]
 
 
@@ -330,3 +331,73 @@ async def test_an_unsigned_agreement_blocks(monkeypatch: pytest.MonkeyPatch) -> 
         "The contributor agreement or sign-off is not done (DCO, EasyCLA, license/cla): it cannot be merged before."
     ]
     assert report.should == ["CI is still running: lint / dco-check. Check it again when done."]
+
+
+# ---------- what the sandbox cannot do is not the PR's fault, and the Reviewer is told so ----------
+
+
+def _tail(text: str, ok: bool = False) -> CommandResult:
+    return CommandResult(command="pytest -q t.py", ok=ok, exit_code=0 if ok else 1, timed_out=False, seconds=1,
+                         tail=text)  # fmt: skip
+
+
+def _checked(before: str, after: str) -> tuple[FixCheck, Report]:
+    check = FixCheck(passed=False, test_files=["t.py"], source_files=["a.py"], fails_without_fix=_tail(before),
+                     passes_with_fix=_tail(after), problems=["the targeted test FAILS with the fix"])  # fmt: skip
+    report = Report(pr=_pr())
+    prcheck._findings(check, report, None)
+    return check, report
+
+
+def test_an_error_the_pr_did_not_cause_does_not_block_it() -> None:
+    """playwright-python #3231 (merged): its 3 failing tests pass with it, and one teardown error is there both ways."""
+    check, report = _checked("3 failed, 6 deselected, 2 warnings, 1 error in 2.04s",
+                             "3 passed, 6 deselected, 2 warnings, 1 error in 1.05s")  # fmt: skip
+    assert not report.must
+    assert any("with and without the PR" in s for s in report.should)
+    assert "The PR's tests fail without its source changes and pass with them." in report.passed
+    told = check.report()
+    assert told.startswith("Verification PASSED.") and "with and without the PR" in told
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("3 failed, 1 error in 1s", "1 failed, 2 passed, 1 error in 1s"),  # a test still fails
+        ("3 failed, 1 error in 1s", "3 passed, 2 errors in 1s"),  # a new error
+        ("3 failed in 1s", "3 passed, 1 error in 1s"),  # the error came with the PR
+        ("3 failed, 1 error in 1s", "1 passed, 1 error in 1s"),  # two tests are gone, not fixed
+        ("4 failed, 4 errors in 1s", "++++ Timeout ++++"),  # playwright-python #3341 (closed): it hangs
+        ("1 error in 1s", "1 error in 1s"),  # nothing was fixed
+        ("ERROR t.py::a - X\n2 failed, 1 error in 1s", "ERROR t.py::b - X\n2 passed, 1 error in 1s"),  # another one
+    ],
+)
+def test_a_failure_that_is_the_prs_still_blocks(before: str, after: str) -> None:
+    check, report = _checked(before, after)
+    assert report.must == ["The targeted test FAILS with the fix."]
+    assert check.report().startswith("Verification FAILED.")
+
+
+def test_the_reviewer_is_not_told_a_sandbox_limit_is_a_failure() -> None:
+    """The Reviewer read "Verification FAILED" for tests that never ran, and repeated it as a blocker."""
+    check, report = _checked("ModuleNotFoundError: No module named 'x'", "ModuleNotFoundError: No module named 'x'")
+    told = check.report()
+    assert not report.must
+    assert told.startswith("Verification INCOMPLETE.") and "FAILED" not in told
+    assert "says nothing about the PR" in told
+
+
+def test_a_refactor_whose_tests_pass_both_ways_did_not_fail_verification() -> None:
+    check = FixCheck(passed=False, test_files=["t.py"], source_files=["a.py"], fails_without_fix=_run(True),
+                     passes_with_fix=_run(True),
+                     problems=["the targeted test PASSES without the fix"])  # fmt: skip
+    prcheck._findings(check, Report(pr=_pr()), None, "refactor")
+    assert check.report().startswith("Verification PASSED.")
+
+
+def test_a_pr_that_changes_nothing_has_nothing_to_merge() -> None:
+    """0 of 905 merged outside PRs were empty; 11 of 703 rejected ones were (fastapi, client_python, otel-go)."""
+    empty = Report(pr=_pr(files=[], empty=True))
+    check_evidence(empty.pr, empty)
+    assert empty.must == ["The PR changes no files: there is nothing to merge."]
+    assert prcheck.nothing_to_run(empty.pr) and not prcheck.nothing_to_run(_pr())

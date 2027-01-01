@@ -45,6 +45,15 @@ maintainers rejected, partly because the sandbox runs 3 of pydantic's 257 test f
       merged, 31 closed; on repos not used to find the signal it was right 38% of the time), unless the repo's guide
       asks contributors to be assigned first (pydantic: 1 merged, 86 closed). Replayed on the 78 benchmark PRs: closed ones blocked
       10 -> 16 of 30, merged ones wrongly blocked 7 of 48, unchanged.
+- [x] M9. What the sandbox cannot do is not held against the PR (2027-01-01). An error that happens with and without
+      the PR, when every test it fixes passes, is advice (playwright-python #3231, merged, was blocked for one; the only
+      one of 66 saved reports this changes). The Reviewer is told "incomplete", not "failed", when the PR's tests
+      could not run. A PR that changes no files is a must-fix, without a model call (0 merged, 11 closed of 1,608).
+      Measured on those same PRs and NOT added: editing CI files, editing the changelog, shrinking tests and
+      tests-only PRs are all merged more often than average; and excusing a CI job that recently merged PRs also
+      failed would drop 35 right blocks for 11 wrong ones.
+- [ ] M10. The review itself: concrete regressions are filed as "major" (advice) and acknowledged limits as "blocker".
+      Needs a paid re-run of the 21 wrongly judged PRs before and after any prompt change.
 - [ ] M7. The GitHub App, once M5 shows maintainers use the checks.
 
 **Contributors**

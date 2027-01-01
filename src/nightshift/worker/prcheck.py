@@ -75,6 +75,8 @@ CANNOT_RUN = re.compile(
     r"|failed to load config|not installed|error while loading shared libraries|Failed to spawn",
     re.I,
 )
+COUNT = re.compile(r"\b(\d+) (failed|passed|error)s?\b")
+ERROR_ID = re.compile(r"^ERROR (\S+)", re.M)
 CONVENTIONAL = re.compile(r"^\w+(\([^)]*\))?!?: \S")
 TEST_RUN = re.compile(r"\b\d+ passed\b|\bPASS(ED)?\b|\bRan \d+ tests?\b|\bOK\b|tests? (pass|passed)", re.I)
 # A contributor agreement or sign-off check: nothing can be merged until its author deals with it. Of 905 merged
@@ -161,6 +163,7 @@ class PullRequest(BaseModel):
     base_sha: str
     head_sha: str
     files: list[str]
+    empty: bool = False  # GitHub counts no changed file
     association: str = ""  # the author's role in the repo, as GitHub says it: MEMBER, CONTRIBUTOR, NONE...
     decided_at: str | None = None  # when it was merged or closed: what happened later says nothing about it
 
@@ -182,7 +185,7 @@ async def fetch_pull(url: str) -> PullRequest:
         repo=raw["base"]["repo"]["full_name"], number=number, url=raw["html_url"], title=raw["title"],
         body=raw.get("body") or "", author=raw["user"]["login"], state=raw["state"], draft=bool(raw.get("draft")),
         base_ref=raw["base"]["ref"], base_sha=raw["base"]["sha"], head_sha=raw["head"]["sha"],
-        files=[f["filename"] for f in files],
+        files=[f["filename"] for f in files], empty=raw.get("changed_files") == 0,
         association=raw.get("author_association") or "", decided_at=raw.get("merged_at") or raw.get("closed_at"),
     )  # fmt: skip
 
@@ -349,7 +352,14 @@ async def check_guidelines(pr: PullRequest, report: Report) -> IssueView | None:
     return issue
 
 
+def nothing_to_run(pr: PullRequest) -> bool:
+    return pr.empty
+
+
 def check_evidence(pr: PullRequest, report: Report) -> None:
+    if pr.empty:  # none of 905 merged outside PRs in 18 repos was empty; 11 of 703 rejected ones were
+        report.must.append("The PR changes no files: there is nothing to merge.")
+        return
     tests = [f for f in pr.files if is_test_path(f)]
     code = [f for f in pr.files if not is_test_path(f) and not is_doc_path(f)]
     if code and not tests:
@@ -516,6 +526,30 @@ def _could_not_run(check: FixCheck) -> str | None:
     return None
 
 
+def _counts(tail: str) -> dict[str, int]:
+    """pytest's last summary line as numbers: {"failed": 3, "error": 1}. Empty when there is none."""
+    for line in reversed(tail.splitlines()):
+        if re.search(r"\bin \d+(\.\d+)?s\b", line) and (found := COUNT.findall(line)):
+            return {kind: int(n) for n, kind in found}
+    return {}
+
+
+def _leftover_errors(check: FixCheck) -> int:
+    """How many test errors happen both with and without the PR, when they are all that is left: every test that
+    failed without it passes with it (playwright-python #3231 was blocked for a teardown error of the sandbox's).
+    0 when anything still fails, an error is new, or a test is gone."""
+    before, after = check.fails_without_fix, check.passes_with_fix
+    if not before or not after or before.ok or after.ok or before.timed_out or after.timed_out:
+        return 0
+    was, now = _counts(before.tail), _counts(after.tail)
+    fixed = was.get("failed", 0)
+    if not fixed or now.get("failed") or now.get("passed", 0) < was.get("passed", 0) + fixed:
+        return 0
+    if not set(ERROR_ID.findall(after.tail)) <= set(ERROR_ID.findall(before.tail)):
+        return 0
+    return now.get("error", 0) if now.get("error", 0) <= was.get("error", 0) else 0
+
+
 def _findings(check: FixCheck, report: Report, repro: dict[str, str] | None, intent: str = "fix") -> None:
     if reason := _could_not_run(check):
         report.should.append(
@@ -524,12 +558,24 @@ def _findings(check: FixCheck, report: Report, repro: dict[str, str] | None, int
         )
         check.problems = [p for p in check.problems if "targeted test" not in p]
         check.fails_without_fix = check.passes_with_fix = None  # so nothing claims they were verified
+        check.incomplete = True
+        check.notes.append(
+            f"The PR's own tests could not run in this sandbox ({reason[:160]}). That is a limit of the sandbox and "
+            "says nothing about the PR: judge them by reading them."
+        )
+    leftover = _leftover_errors(check)
+    if leftover:
+        same = f"{leftover} test error{'s' if leftover > 1 else ''} of this run happen{'' if leftover > 1 else 's'}"
+        report.should.append(f"{same} with and without the PR, so not because of it: the PR's own tests pass.")
+        check.notes.append(f"{same} with and without the PR, so not because of it. The tests it fixes pass.")
+        check.problems = [p for p in check.problems if "targeted test FAILS" not in p]
+    both_ways = [p for p in check.problems if "PASSES without the fix" in p and intent not in ("fix", "feature")]
     for problem in check.problems:
         if problem.startswith(("no test file", "no targeted test")):
             continue  # already said under evidence
         if problem.startswith("no source file"):
             report.should.append("Only tests changed: no source change to verify.")
-        elif "PASSES without the fix" in problem and intent not in ("fix", "feature"):
+        elif problem in both_ways:
             # A refactor, benchmark or test-only PR is not meant to change behaviour: passing both ways is right
             report.passed.append(f"The PR's tests pass with and without its source changes, as a {intent} should.")
         elif "reproduction still fails" in problem:
@@ -540,11 +586,15 @@ def _findings(check: FixCheck, report: Report, repro: dict[str, str] | None, int
             )
         else:
             report.must.append(problem[0].upper() + problem[1:] + ".")
+    if both_ways:
+        check.problems = [p for p in check.problems if p not in both_ways]
+        check.notes.append(f"The tests pass with and without the source changes, as a {intent} should.")
+    check.passed = not check.problems  # the Reviewer reads this next, so it must say what the report says
     if (
         check.fails_without_fix
         and not check.fails_without_fix.ok
         and check.passes_with_fix
-        and check.passes_with_fix.ok
+        and (check.passes_with_fix.ok or leftover)
     ):
         report.passed.append("The PR's tests fail without its source changes and pass with them.")
     if check.reproduction and check.reproduction.ok and repro:
@@ -654,7 +704,8 @@ async def check_pr(url: str, run_id: str | None = None, *, auto: bool = False) -
         check_evidence(pr, report)
         await check_ci(pr, report)
         await events.record(run_id, "node_start", "run", node="run")
-        await run_checks(pr, report, llm, repo, issue)
+        if not nothing_to_run(pr):
+            await run_checks(pr, report, llm, repo, issue)
     except BaseException as e:
         await _save_row(row_id, status="failed", error=f"{type(e).__name__}: {e}", cost_usd=await _cost(run_id))
         await events.finish_run(run_id, "failed", error=f"{type(e).__name__}: {e}")

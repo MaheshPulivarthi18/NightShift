@@ -202,10 +202,14 @@ class FixCheck(BaseModel):
     regressions: list[str] = []
     already_failing: list[str] = []
     problems: list[str] = []
+    notes: list[str] = []  # what the Reviewer must know to read the runs below, and is not a problem
+    incomplete: bool = False  # the change's own tests could not run here: neither passed nor failed
 
     def report(self) -> str:
         """Plain text for the Coder (what to fix) and the Reviewer (what was proven)."""
-        out = [f"Verification {'PASSED' if self.passed else 'FAILED'}."]
+        # A problem found elsewhere is still a failure, even when the change's own tests could not run
+        unproven = self.incomplete and not self.problems
+        out = [f"Verification {'INCOMPLETE' if unproven else 'PASSED' if self.passed else 'FAILED'}."]
         if self.kind == "docs":
             out.append("Docs change: no failing-first test; only documentation files may change, suites must pass.")
             out.append(f"Documentation files changed: {', '.join(self.source_files) or 'none'}")
@@ -213,6 +217,7 @@ class FixCheck(BaseModel):
             out.append(f"Test files changed: {', '.join(self.test_files) or 'none'}")
             out.append(f"Source files changed: {', '.join(self.source_files) or 'none'}")
         out += [f"- Problem: {p}" for p in self.problems]
+        out += [f"- Note: {n}" for n in self.notes]
         if self.scope:
             sc = self.scope
             out.append(f"Scope: {sc.lines} changed lines (limit {sc.limit}).")
