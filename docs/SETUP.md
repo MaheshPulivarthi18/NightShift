@@ -122,6 +122,7 @@ example `NIGHTSHIFT_CODER__MODEL`.
 | `NIGHTSHIFT_REPO_IMAGES_KEPT` | 2 | Sandbox images kept per repo; older ones are removed after each setup (Settings → Sandbox images) |
 | `NIGHTSHIFT_BACKUPS_DIR` | `backups` | Where `nightshift backup` and a purge write database dumps |
 | `NIGHTSHIFT_TEST_DATABASE_URL` | `…/nightshift_test` beside the main database | The database the tests use (created and migrated when they run); never the main one |
+| `NIGHTSHIFT_REQUIRE_TEST_DATABASE` | empty | `1` makes the tests fail when Postgres is missing instead of skipping the ones that need it; CI sets it |
 | `NIGHTSHIFT_SANDBOX_CPUS` / `_MEMORY` / `_PIDS` | 2 / 4g / 1024 | Limits for each sandbox container |
 | `NIGHTSHIFT_SANDBOX_COMMAND_TIMEOUT` | 900 | Seconds per command in the sandbox |
 

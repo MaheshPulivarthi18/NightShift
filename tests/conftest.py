@@ -5,10 +5,16 @@ deleted real run events and hit the real daily cap."""
 from __future__ import annotations
 
 import os
+from collections.abc import Generator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+
+# Set in CI, where a missing database must fail the run: skipped tests would look like passing ones.
+REQUIRE_DATABASE = os.environ.get("NIGHTSHIFT_REQUIRE_TEST_DATABASE", "").lower() in ("1", "true", "yes")
+NO_DATABASE = "Postgres not available"
+_database_up = False
 
 
 def _test_database_url() -> str:
@@ -24,11 +30,15 @@ def _test_database_url() -> str:
 
 # before anything reads the settings (they are cached): every test, and the app under test, use this database
 os.environ["NIGHTSHIFT_DATABASE_URL"] = _test_database_url()
+# Fake keys, over any real ones in .env: the tests need no account, and one that is not faked cannot spend money.
+os.environ["OPENROUTER_API_KEY"] = "test-openrouter-key"
+os.environ["GITHUB_TOKEN"] = "test-github-token"
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:
     """Create the test database if needed and bring it to the latest migration. No Postgres: the tests that
-    need one skip themselves."""
+    need one are skipped (see _needs_database), or the run stops when the database is required."""
+    global _database_up
     import asyncio
 
     import psycopg
@@ -41,7 +51,9 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     try:
         admin = psycopg.connect(plain.set(database="postgres").render_as_string(hide_password=False),
                                 autocommit=True, connect_timeout=3)  # fmt: skip
-    except psycopg.OperationalError:
+    except psycopg.OperationalError as e:
+        if REQUIRE_DATABASE:
+            pytest.exit(f"{NO_DATABASE}, and NIGHTSHIFT_REQUIRE_TEST_DATABASE is set: {e}", returncode=1)
         return
     with admin:
         if not admin.execute("select 1 from pg_database where datname = %s", (url.database,)).fetchone():
@@ -52,6 +64,42 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     from nightshift.health.graph import setup_checkpointer
 
     asyncio.run(setup_checkpointer())  # LangGraph's own tables, as `nightshift db-setup` makes them
+    _database_up = True
+
+
+def _needs_database() -> Generator[None, object, object]:
+    """Skip a test that cannot reach Postgres, wherever it notices: in a fixture, the test or its clean-up (which
+    needs the database too, and would otherwise fail over the test's own skip). Only when Postgres was already
+    missing as the run started: a connection lost later is a failure, and so is a test that skips itself for want
+    of a database that is there."""
+    import psycopg
+    from sqlalchemy.exc import OperationalError
+
+    try:
+        return (yield)
+    except (OperationalError, psycopg.OperationalError):
+        if _database_up:
+            raise
+        pytest.skip(f"{NO_DATABASE}: start it with `docker compose up -d`")
+    except pytest.skip.Exception as e:
+        if _database_up and str(e).startswith(NO_DATABASE):
+            pytest.fail(f"Postgres is running, but the test skipped itself: {e}")
+        raise
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_setup() -> Generator[None, object, object]:
+    return (yield from _needs_database())
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call() -> Generator[None, object, object]:
+    return (yield from _needs_database())
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown() -> Generator[None, object, object]:
+    return (yield from _needs_database())
 
 
 from fake_openrouter import models  # noqa: F401, E402  (the fixed model catalog fixture)
