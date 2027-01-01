@@ -888,7 +888,7 @@ def spend() -> None:
 @app.command()
 def serve(
     port: Annotated[int, typer.Option(help="Port to listen on.")] = 8000,
-    host: Annotated[str, typer.Option(help="Interface. Keep 127.0.0.1: the app has no login.")] = "127.0.0.1",
+    host: Annotated[str, typer.Option(help="Interface. Keep 127.0.0.1: the app can publish as you.")] = "127.0.0.1",
     reload: Annotated[
         bool, typer.Option(help="Restart when NightShift's code changes (development). Restarts stop running jobs.")
     ] = False,
@@ -896,12 +896,23 @@ def serve(
     """Start the web app: watchlist, live jobs, reports and issue chat."""
     import uvicorn
 
+    from nightshift.web.access import login_link
+
     typer.echo(f"NightShift UI on http://{host}:{port}" + (" (reloads on code changes)" if reload else ""))
+    typer.echo(f"First time in this browser? Open {login_link(host, port)}")
     src = str(Path(__file__).resolve().parent)
     uvicorn.run(
         "nightshift.web.app:app", host=host, port=port, log_level="warning", reload=reload,
         reload_dirs=[src] if reload else None,
     )  # fmt: skip
+
+
+@app.command("link")
+def link(port: Annotated[int, typer.Option(help="The port `serve` listens on.")] = 8000) -> None:
+    """Show the link that signs a browser in to the web app. Keep it private: it can publish as you."""
+    from nightshift.web.access import login_link
+
+    typer.echo(login_link("127.0.0.1", port))
 
 
 @app.command("backup")

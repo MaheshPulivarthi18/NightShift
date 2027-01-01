@@ -1,7 +1,7 @@
 """NightShift web server: the JSON API (/api) and the React app built from frontend/ (served at /).
 
-Local by default (`nightshift serve` binds 127.0.0.1) and without login, so do not expose it
-publicly. Every call that changes state is guarded in web/common.py.
+Local by default (`nightshift serve` binds 127.0.0.1). Only a browser that opened the link `serve` prints may
+use it (web/access.py), and every call that changes state must come from the app itself (web/common.py).
 """
 
 from __future__ import annotations
@@ -22,6 +22,8 @@ from fastapi.staticfiles import StaticFiles
 from nightshift.config import get_settings
 from nightshift.events import mark_interrupted_runs
 from nightshift.sandbox.docker import remove_orphans
+from nightshift.web.access import Access
+from nightshift.web.access import router as access_router
 from nightshift.web.api import router as api_router
 from nightshift.web.compare_api import router as compare_router
 from nightshift.web.record_api import router as record_router
@@ -74,6 +76,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="NightShift", lifespan=lifespan)
+app.add_middleware(Access)
+app.include_router(access_router)
 app.include_router(api_router)
 app.include_router(tasks_router)
 app.include_router(workspace_router)

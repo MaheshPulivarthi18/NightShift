@@ -42,7 +42,7 @@ uv sync
 uv run alembic upgrade head && uv run nightshift db-setup
 uv run nightshift sandbox build           # the base image repo code runs in
 (cd frontend && npm install && npm run build)
-uv run nightshift serve                   # http://127.0.0.1:8000
+uv run nightshift serve                   # open the link it prints
 ```
 
 The full walkthrough, every setting and common problems: **[docs/SETUP.md](docs/SETUP.md)**.
@@ -124,9 +124,10 @@ Run `uv run nightshift --help` (and `--help` on any command) for everything else
 
 ## Safety
 
-The web app has no login: it binds to `127.0.0.1` and refuses cross-site writes. Do not expose it to a
-network without putting authentication in front of it. Issue, PR and comment text is treated as
-untrusted data, never as instructions.
+The web app answers only a browser that opened the private link `nightshift serve` prints, binds to
+`127.0.0.1` and refuses cross-site writes. Do not expose it to a network: it can publish as you. Repo code in a
+sandbox reaches the internet, but not your machine, your local network or other containers. Issue, PR and
+comment text is treated as untrusted data, never as instructions.
 
 ## License
 

@@ -6,9 +6,9 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncIterator
 
-import httpx
 import pytest
 from sqlalchemy import delete, select
+from web_client import signed_in
 
 from nightshift.db import Repo, RepoContext, session_scope
 from nightshift.web.app import app
@@ -35,7 +35,7 @@ async def repo() -> AsyncIterator[tuple[int, str]]:
 async def test_your_brief_and_notes_reach_the_agents(repo: tuple[int, str]) -> None:
     repo_id, name = repo
     assert await your_brief(repo_id, "Generated: use pytest.") == "Generated: use pytest."
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+    async with signed_in(app) as client:
         k = (await client.post(f"/api/repos/{name}/knowledge/brief", json={"text": "One PR per issue."})).json()
         assert k["brief"] == "One PR per issue." and k["brief_edited"]
         k = (await client.post(f"/api/repos/{name}/knowledge/notes", json={"text": "Run with -p no:randomly"})).json()

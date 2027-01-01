@@ -7,9 +7,9 @@ import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
-import httpx
 import pytest
 from sqlalchemy import delete, select
+from web_client import BASE, signed_in
 
 from nightshift.config import get_settings
 from nightshift.db import Repo, Task, session_scope
@@ -80,9 +80,9 @@ async def test_planning_again_carries_the_answer_and_hides_the_old_plan(
 
     monkeypatch.setattr(worker, "precheck", precheck)
     monkeypatch.setattr(worker, "plan_task", plan_task)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+    async with signed_in(app) as c:
         resp = await c.post(f"/api/tasks/{asking['task']}/replan", json={"answer": "Released in 1.104.2: upgrade now"},
-                            headers={"Origin": "http://test"})  # fmt: skip
+                            headers={"Origin": BASE})  # fmt: skip
     assert resp.status_code == 202
     for _ in range(50):  # the plan starts in the background
         if planned:

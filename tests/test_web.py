@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator
 import httpx
 import pytest
 from sqlalchemy import delete, select
+from web_client import signed_in
 
 from nightshift.db import PRCheck, Repo, session_scope
 from nightshift.web.app import app
@@ -41,7 +42,7 @@ async def client() -> AsyncIterator[httpx.AsyncClient]:
             await s.execute(select(1))
     except Exception as e:  # pragma: no cover
         pytest.skip(f"Postgres not available: {e}")
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+    async with signed_in(app) as c:
         yield c
 
 
