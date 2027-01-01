@@ -103,9 +103,14 @@ class Failing(FakeOpenRouter):
 
 async def test_parse_moves_to_the_next_model_when_one_fails(gateway: Any) -> None:
     fake = Failing({SONNET: ModelAPIError(503, "overloaded")}, reply('{"value": "ok"}'))
-    out = await gateway(fake).parse(agent="t", cfg=CODER, system="s", user="u", schema=Answer, cache_key_parts=())
+    gw = gateway(fake)
+    out = await gw.parse(agent="t", cfg=CODER, system="s", user="u", schema=Answer, cache_key_parts=())
     assert out.value == "ok"
     assert [b["model"] for b in fake.bodies] == [SONNET, OPUS]
+    assert gw.last_model == OPUS and gw.last_failed == [SONNET]
+    fake.bad, fake.replies = {}, [reply('{"value": "ok"}')]
+    await gw.parse(agent="t", cfg=CODER, system="s", user="u", schema=Answer, cache_key_parts=())
+    assert gw.last_model == SONNET and gw.last_failed == []  # each call starts afresh
 
 
 async def test_parse_moves_on_after_unusable_output(gateway: Any) -> None:

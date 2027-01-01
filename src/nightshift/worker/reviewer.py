@@ -7,7 +7,7 @@ changed" list it must account for item by item. Those are the paths a fix most o
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -16,9 +16,11 @@ from nightshift.config import get_settings
 from nightshift.health.agents import UNTRUSTED_RULE
 from nightshift.llm import LLMGateway
 from nightshift.prompt import Prompt
-from nightshift.router import RouteHint
+from nightshift.router import RouteHint, family
 from nightshift.worker.lenses import checklists, pick
 from nightshift.worker.lockfiles import summarize_diff
+
+NO_REVIEW = "none"  # the verdict kept when every reviewer model failed
 
 
 class ReviewIssue(BaseModel):
@@ -144,6 +146,35 @@ def review_prompt(
     p.add("task", "change_context", change_context, prompt.ITEM)
     p.add("task", "code_the_docs_describe", sources, prompt.CODE)
     return p
+
+
+def fallback_warning(model: str, failed: list[str], coder_model: str, chosen: str | None) -> str | None:
+    """Publish's warning when the review is worth less than the operator expects: another model stepped in, or the
+    reviewer is from the Coder's own vendor and may share its blind spots. None when the operator chose this
+    model at Gate 1, or the follow-up model failed and the Reviewer's own first choice answered."""
+    if not model or model == chosen:
+        return None
+    same = bool(coder_model) and family(model) == family(coder_model)
+    wanted = chosen or (failed[0] if failed else None)
+    fell = wanted is not None and (chosen is not None or model != get_settings().reviewer.model)
+    if not (fell or same):
+        return None
+    text = f"The change was reviewed by {model}"
+    text += f" because {wanted} was not available." if fell else "."
+    if same:
+        text += f" The Coder's model ({coder_model}) is from the same vendor, so this is not an independent review."
+    return text + " Read the diff closely before publishing."
+
+
+def no_review(round_no: int, failed: list[str], error: str) -> dict[str, Any]:
+    """The entry kept in a task's reviews when no model could review the change."""
+    tried = f" ({', '.join(failed)})" if failed else ""
+    warning = (
+        f"Nobody reviewed this change: every reviewer model failed{tried}. Read the diff closely before publishing."
+    )
+    summary = f"No review: every reviewer model failed{tried}. Last error: {error[:300]}"
+    return {"round": round_no, "verdict": NO_REVIEW, "summary": summary, "issues": [], "warning": warning,
+            "markdown": f"## Review round {round_no}: no review\n\n{summary}"}  # fmt: skip
 
 
 def blocking(r: Review) -> list[ReviewIssue]:

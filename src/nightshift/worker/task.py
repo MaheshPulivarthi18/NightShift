@@ -41,7 +41,14 @@ from nightshift.db import LLMCall, Repo, RepoContext, Task, TaskBusy, session_sc
 from nightshift.github import GitHubClient, GitHubError, ci_failures
 from nightshift.health.agents import RepoBrief
 from nightshift.health.graph import repo_brief
-from nightshift.llm import BudgetExceeded, KillSwitchActive, LLMGateway, ModelAPIError
+from nightshift.llm import (
+    AgentOutputError,
+    BudgetExceeded,
+    KillSwitchActive,
+    LLMGateway,
+    ModelAPIError,
+    ModelRefused,
+)
 from nightshift.memory import follow_rename, get_or_create_repo
 from nightshift.router import check_choice, family
 from nightshift.sandbox.docker import Sandbox, SandboxError, prepare_repo
@@ -144,6 +151,12 @@ async def cost_warning(task: Task) -> str | None:
         ).all()
     top = f"; most of it {rows[0][0]} (${rows[0][2]:.2f} over {rows[0][1]} calls)" if rows else ""
     return f"This task cost ${spent:.2f}, {spent / expected:.1f}x the ${expected:.2f} expected for its size{top}."
+
+
+def review_warning(result: dict[str, Any]) -> list[str]:
+    """Gate 2's note when the last review, the one the change rests on, fell back to another model or never ran."""
+    reviews = result.get("reviews") or []
+    return [w] if reviews and (w := reviews[-1].get("warning")) else []
 
 
 async def budget_warning(task: Task) -> str | None:
@@ -497,8 +510,8 @@ def resume_point(task: Task) -> dict[str, Any] | None:
     stage = _last_failure(res)
     reviews = res.get("reviews") or []
     last_review = reviews[-1] if reviews else None
-    if stage == "review" and last_review:
-        fields = {k: v for k, v in last_review.items() if k not in ("round", "markdown")}
+    if stage == "review" and last_review and last_review.get("verdict") != reviewer.NO_REVIEW:
+        fields = {k: v for k, v in last_review.items() if k in reviewer.Review.model_fields}
         todo = reviewer.feedback_for_coder(reviewer.Review.model_validate(fields))
     elif res.get("check") and not res["check"].get("passed"):
         todo = "The checks failed on the last attempt:\n\n" + FixCheck.model_validate(res["check"]).report()
@@ -875,33 +888,52 @@ async def run_task(task_id: int) -> Task:
             await events.record(task.run_id, "node_start", f"review round {round_no}", node="review")
             started = time.monotonic()
             pack, _ = change_markdown(await change_context(box, task.base_commit), budget_tokens=6000)
-            rv = await reviewer.review(
-                llm,
-                repo=repo.full_name,
-                issue=issue_text(issue),
-                plan=plan["markdown"],
-                diff=await diff(box, task.base_commit),
-                verification=coder.check.report(),
-                rules=result.get("brief", ""),
-                change_context=pack,
-                avoid=family(coder.model),
-                # the operator's pick at Gate 1 wins; else rounds after the first go to the follow-up model
-                prefer=chosen.get("reviewer") or (settings.reviewer_followup or None if round_no > 1 else None),
-                sources=await _docs_sources(box, plan["markdown"]) if coder.kind == "docs" else "",
-            )
-            reviews.append(
-                {"round": round_no, **rv.model_dump(mode="json"), "markdown": reviewer.to_markdown(rv, round_no)}
-            )
-            approved = (
-                rv.verdict == "approve" and not reviewer.blocking(rv) and not any(c.needs_change for c in rv.related)
-            )
-            checks.append(step("review", approved, round_no, time.monotonic() - started, rv.summary))
-            await checkpoint()
-            if not approved:
-                await events.record(task.run_id, events.CAUGHT, "Review asked for changes: sent back to the Coder")
-                instruction = reviewer.feedback_for_coder(rv)
-                why = "the review still asks for changes after the last round"
-                continue
+            rv: reviewer.Review | None = None
+            try:
+                rv = await reviewer.review(
+                    llm,
+                    repo=repo.full_name,
+                    issue=issue_text(issue),
+                    plan=plan["markdown"],
+                    diff=await diff(box, task.base_commit),
+                    verification=coder.check.report(),
+                    rules=result.get("brief", ""),
+                    change_context=pack,
+                    avoid=family(coder.model),
+                    # the operator's pick at Gate 1 wins; else rounds after the first go to the follow-up model
+                    prefer=chosen.get("reviewer") or (settings.reviewer_followup or None if round_no > 1 else None),
+                    sources=await _docs_sources(box, plan["markdown"]) if coder.kind == "docs" else "",
+                )
+            except (ModelAPIError, ModelRefused, AgentOutputError) as e:
+                if isinstance(e, ModelAPIError) and e.account:
+                    raise  # the key or the credits: the run stops, and continues once that is fixed
+                # Every reviewer model failed. The change passed its tests, so the run goes on to the full suites
+                # and Publish says that nobody reviewed it (docs/PRD.md: warn, publishing stays allowed).
+                missing = reviewer.no_review(round_no, llm.last_failed, str(e))
+                reviews.append(missing)
+                checks.append(step("review", False, round_no, time.monotonic() - started, missing["summary"]))
+                await checkpoint()
+                await events.record(task.run_id, "warning", missing["warning"])
+            if rv:
+                reviews.append({
+                    "round": round_no, **rv.model_dump(mode="json"), "markdown": reviewer.to_markdown(rv, round_no),
+                    "model": llm.last_model,
+                    "warning": reviewer.fallback_warning(
+                        llm.last_model, llm.last_failed, coder.model, chosen.get("reviewer")
+                    ),
+                })  # fmt: skip
+                approved = (
+                    rv.verdict == "approve"
+                    and not reviewer.blocking(rv)
+                    and not any(c.needs_change for c in rv.related)
+                )
+                checks.append(step("review", approved, round_no, time.monotonic() - started, rv.summary))
+                await checkpoint()
+                if not approved:
+                    await events.record(task.run_id, events.CAUGHT, "Review asked for changes: sent back to the Coder")
+                    instruction = reviewer.feedback_for_coder(rv)
+                    why = "the review still asks for changes after the last round"
+                    continue
             # The slowest check runs last, once: only on a change that is in scope, proven and approved.
             await events.record(task.run_id, "node_start", f"full suites round {round_no}", node="suites")
             started = time.monotonic()
@@ -919,7 +951,7 @@ async def run_task(task_id: int) -> Task:
                 task.run_id, events.CAUGHT, f"Full suites found regressions ({detail}): sent back to the Coder"
             )
             instruction = (
-                "The Reviewer approved the change, but the full suites found regressions: commands that passed "
+                "The change passed its own checks, but the full suites found regressions: commands that passed "
                 "before the change fail now. Fix them without weakening any test, then call submit again.\n\n"
                 + ran.report()
             )
@@ -964,7 +996,7 @@ async def run_task(task_id: int) -> Task:
         if coder and coder.check:
             result["check"] = coder.check.model_dump()
         why = f"{type(e).__name__}: {e}"
-        if isinstance(e, ModelAPIError) and e.status in (401, 402, 403):
+        if isinstance(e, ModelAPIError) and e.account:
             why = (
                 f"OpenRouter refused the call ({e.status}: {e.message[:200]}). Fix the key or add credits, then revise."
             )
@@ -1016,7 +1048,7 @@ async def draft_pr(task: Task, repo: Repo, llm: LLMGateway | None = None) -> dic
         repo=repo.full_name,
         issue=issue_text(IssueView.model_validate(task.issue)),
         diff=task.diff or "",
-        review=reviews[-1]["markdown"] if reviews else "",
+        review=reviews[-1]["markdown"] if reviews and reviews[-1].get("verdict") != reviewer.NO_REVIEW else "",
         rules=task.result.get("brief", ""),
         template=template,
         recent_titles=titles,
@@ -1246,7 +1278,7 @@ async def _gate2(
     blockers = await publish.freshness(repo.full_name, task)
     if missing := publish.missing_sections(pr["body"], pr.get("template_headings") or []):
         blockers.append("the PR body is missing these sections of the repo's PR template: " + ", ".join(missing))
-    warnings = []
+    warnings = review_warning(task.result)
     check = FixCheck.model_validate(task.result["check"]) if task.result.get("check") else None
     if check and (failing := [r.command for r in check.suite if not r.ok]):
         warnings.append(
@@ -1314,7 +1346,7 @@ async def _follow_up(
             f"the PR's branch is on {pr.head_owner}'s fork, not yours ({login or 'NIGHTSHIFT_GITHUB_LOGIN unset'})"
         )
     warnings = [f'The commit ends with the line "{attribution}". Clear it to leave it out.'] if attribution else []
-    warnings += policy_warnings
+    warnings = review_warning(task.result) + warnings + policy_warnings
     info: dict[str, Any] = {
         "mode": "follow_up", "url": pr.url, "branch": pr.head_branch, "base": "", "head": "", "drift": [],
         "files": [], "title": (task.result.get("pr") or {}).get("title", ""),

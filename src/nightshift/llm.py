@@ -74,6 +74,11 @@ class ModelAPIError(RuntimeError):
         super().__init__(f"{status}: {message}")
         self.status, self.message = status, message
 
+    @property
+    def account(self) -> bool:
+        """The key or the credits are the problem, so no other model would answer either."""
+        return self.status in (401, 402, 403)
+
 
 # ---------- the block format ----------
 
@@ -369,6 +374,7 @@ class LLMGateway:
         self.run_budget_usd = run_budget_usd if run_budget_usd is not None else self.settings.per_report_budget_usd
         self._last_cost = 0.0
         self.last_model = ""  # the model that gave the most recent answer
+        self.last_failed: list[str] = []  # the models that failed before it, in the order they were tried
 
     @property
     def last_cost(self) -> float:
@@ -407,12 +413,13 @@ class LLMGateway:
         if run + pending > self.run_budget_usd:
             raise BudgetExceeded(f"Run budget reached (${run:.2f} spent of ${self.run_budget_usd:.2f}).")
 
-    async def _cached(self, agent: str, key: str, schema: type[T]) -> T | None:
+    async def _cached(self, agent: str, key: str, schema: type[T]) -> tuple[T, str] | None:
+        """The saved answer to this exact input, and the model that gave it."""
         async with session_scope() as s:
             row = (
                 await s.execute(select(AgentVerdict).where(AgentVerdict.agent == agent, AgentVerdict.input_hash == key))
             ).scalar_one_or_none()
-        return schema.model_validate(row.output) if row else None
+        return (schema.model_validate(row.output), row.model) if row else None
 
     async def _send(self, agent: str, info: ModelInfo, body: dict[str, Any], estimate: float) -> dict[str, Any]:
         """One request, checked against the controls first and recorded in the ledger after."""
@@ -451,10 +458,11 @@ class LLMGateway:
         """One structured answer validated against `schema`, from the first model on the route that
         gives one. `label` says what the call is about (e.g. "PR #12") for the Jobs page. A `Prompt` user
         message is sent in its layers, the stable ones marked for the provider's cache."""
-        self._last_cost = 0.0
+        self._last_cost, self.last_failed = 0.0, []
         content = user if isinstance(user, str) else user.blocks()
         key = input_hash(agent, cfg.model, system, content, schema.model_json_schema(), *cache_key_parts)
-        if (hit := await self._cached(agent, key, schema)) is not None:
+        if (found := await self._cached(agent, key, schema)) is not None:
+            hit, self.last_model = found
             log.debug("verdict_cache_hit", agent=agent)
             await events.record(self.run_id, "llm_end", f"{agent}: {label} (cached)", agent=agent, cached=True)
             return hit
@@ -507,7 +515,8 @@ class LLMGateway:
 
     async def _failed(self, agent: str, label: str, r: Route, e: Exception, after: Route | None) -> None:
         """Move on to the next model on the route, or re-raise when there is none or it would not help."""
-        account = isinstance(e, ModelAPIError) and e.status in (401, 402, 403)  # the key or credits, not the model
+        self.last_failed.append(r.info.id)
+        account = isinstance(e, ModelAPIError) and e.account  # the key or credits, not the model
         if not account:  # API errors are in the ledger too; the "api:" prefix keeps them from counting twice
             kind = "api" if isinstance(e, ModelAPIError) else type(e).__name__
             await outcomes.record(agent, r.info.id, ok=False, kind="call", run_id=self.run_id, detail=f"{kind}: {e}")
@@ -573,7 +582,7 @@ class LLMGateway:
     ) -> Turn:
         """One turn of a tool-using agent (not cached: each turn is unique), from the first model on the
         route that answers. A refusal moves on to the next model too; the last one's refusal is returned."""
-        self._last_cost = 0.0
+        self._last_cost, self.last_failed = 0.0, []
         candidates = await routes(cfg, route, tools=True, agent=agent)
         spent: list[float] = []
         token = _spent.set(spent)
