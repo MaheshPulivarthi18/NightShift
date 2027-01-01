@@ -8,6 +8,7 @@ and applies the verified diff to a fresh clone of the current default branch.
 
 `publish` repeats the freshness check, commits as the operator, pushes to the operator's fork and opens
 the PR. Nothing in the repo is executed on the host: git only clones, applies and commits.
+Publishing again after a failure picks up from what GitHub already has: the pushed branch, the opened PR.
 Rehearsal tasks can never be published.
 """
 
@@ -32,6 +33,9 @@ class PublishError(RuntimeError):
     pass
 
 
+COMMAND_SECONDS = 600.0  # per git or gh command
+
+
 class Prepared(BaseModel):
     workdir: str
     branch: str
@@ -52,7 +56,14 @@ async def _run(*args: str, cwd: Path | None = None, stdin: str | None = None, ch
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    out, err = await asyncio.wait_for(proc.communicate(stdin.encode() if stdin is not None else None), 600)
+    try:
+        out, err = await asyncio.wait_for(
+            proc.communicate(stdin.encode() if stdin is not None else None), COMMAND_SECONDS
+        )
+    except TimeoutError as e:  # stopped, so it cannot push or post after this was reported as failed
+        proc.kill()
+        await proc.wait()
+        raise PublishError(f"`{' '.join(args[:4])}` gave no answer within {COMMAND_SECONDS:.0f} s") from e
     if check and proc.returncode != 0:
         raise PublishError(f"`{' '.join(args[:4])}` failed: {(err or out).decode(errors='replace')[-800:]}")
     return out.decode(errors="replace")
@@ -137,10 +148,51 @@ async def prepare(repo: Repo, task: Task, workdir: Path, url: str | None = None,
     return Prepared(workdir=str(workdir), branch=branch, default_branch=default, head=head, drift=drift, files=files)
 
 
+async def _pushed_before(wd: Path, fork: str, branch: str) -> str | None:
+    """The fork's tip of `branch` when it already holds the commit about to be pushed, from an attempt that
+    failed later; None when there is no such branch. Same means the same message and change on an upstream
+    commit: the id always differs (its time, and upstream may have moved on). Any other content is refused, as
+    replacing it would take a forced push."""
+    ref = f"refs/heads/{branch}"
+    listed = (await _run("git", "ls-remote", "--heads", fork, ref, cwd=wd)).split()
+    if not listed:
+        return None
+    await _run("git", "fetch", "--quiet", fork, f"+{ref}:refs/remotes/fork/pushed", cwd=wd)
+    tip = (await _run("git", "rev-parse", "refs/remotes/fork/pushed", cwd=wd)).strip()
+
+    async def content(commit: str) -> str:
+        return await _run("git", "show", "--no-ext-diff", "--format=%B", "--binary", "--full-index", commit, cwd=wd)
+
+    parent = await _run("git", "rev-parse", "--verify", "--quiet", f"{tip}^", cwd=wd, check=False)
+    shared = await _run("git", "merge-base", tip, "HEAD", cwd=wd, check=False)
+    if not parent.strip() or parent != shared or await content(tip) != await content("HEAD"):
+        raise PublishError(
+            f"Your fork already has a branch {branch} with other changes, and NightShift never overwrites one. "
+            "Choose another branch name, or delete that branch on GitHub."
+        )
+    return tip
+
+
+async def _opened_before(full_name: str, login: str, branch: str, tip: str) -> dict[str, Any] | None:
+    """The open PR from this branch at `tip`, when an earlier attempt opened it without getting to record it."""
+    raw = await _run("gh", "pr", "list", "--repo", full_name, "--head", branch, "--state", "all",
+                     "--json", "url,state,headRefOid,headRepositoryOwner,title,body")  # fmt: skip
+    ours = [p for p in json.loads(raw or "[]") if p["headRefOid"] == tip
+            and str((p.get("headRepositoryOwner") or {}).get("login", "")).lower() == login.lower()]  # fmt: skip
+    if found := next((p for p in ours if p["state"] == "OPEN"), None):
+        return dict(found)
+    if ours:
+        raise PublishError(
+            f"This change was already published as {ours[0]['url']}, which is {ours[0]['state'].lower()} now. "
+            "Reopen it on GitHub, or choose another branch name to open a new one."
+        )
+    return None
+
+
 async def publish(repo: Repo, task: Task, prepared: Prepared, *, title: str, body: str, message: str) -> str:
     """Commit, push to the operator's fork, open the PR. Returns the PR URL. Gate 2 must already be passed.
     In a repo the operator owns there is no fork (GitHub refuses to fork your own repo): the branch goes to the
-    repo itself."""
+    repo itself. After an attempt that failed half way, it continues from the branch or PR already there."""
     login = get_settings().github_login
     if not login:
         raise PublishError("Set NIGHTSHIFT_GITHUB_LOGIN to the account that will open the PR.")
@@ -166,11 +218,23 @@ async def publish(repo: Repo, task: Task, prepared: Prepared, *, title: str, bod
     fork = fork.strip()
     if not fork:
         raise PublishError(f"The fork {login}/{name} did not appear on GitHub.")
-    await _run("git", "push", "--quiet", fork, f"HEAD:refs/heads/{prepared.branch}", cwd=wd)
-    url = await _run(
-        "gh", "pr", "create", "--repo", repo.full_name, "--base", prepared.default_branch,
-        "--head", f"{login}:{prepared.branch}", "--title", title, "--body-file", "-", stdin=body,
-    )  # fmt: skip
+    if tip := await _pushed_before(wd, fork, prepared.branch):
+        if pr := await _opened_before(repo.full_name, login, prepared.branch, tip):
+            if (pr["title"], pr["body"].split()) != (title, body.split()):  # as approved now, not at the first try
+                await _run("gh", "pr", "edit", pr["url"], "--title", title, "--body-file", "-", stdin=body)
+            return str(pr["url"])
+    else:
+        await _run("git", "push", "--quiet", fork, f"HEAD:refs/heads/{prepared.branch}", cwd=wd)
+    try:
+        url = await _run(
+            "gh", "pr", "create", "--repo", repo.full_name, "--base", prepared.default_branch,
+            "--head", f"{login}:{prepared.branch}", "--title", title, "--body-file", "-", stdin=body,
+        )  # fmt: skip
+    except PublishError as e:
+        raise PublishError(
+            f"The branch is on your fork, but the pull request was not confirmed: {e}. To continue from there, "
+            "publish again."
+        ) from e
     return url.strip().splitlines()[-1]
 
 
@@ -218,7 +282,7 @@ async def pull_diff(repo: Repo, pr: PullInfo) -> str:
 class FollowUp(BaseModel):
     workdir: str
     branch: str  # the PR's branch, which the commit is pushed to
-    files: list[str]  # files the follow-up commit changes
+    files: list[str]  # files the follow-up commit changes; none when an earlier attempt already pushed it
 
 
 async def prepare_follow_up(
@@ -250,12 +314,15 @@ async def prepare_follow_up(
 
 
 async def push_follow_up(repo: Repo, task: Task, pr: PullInfo, prepared: FollowUp, *, message: str) -> str:
-    """Commit the staged follow-up and push it to the PR's branch on the operator's fork (never forced)."""
+    """Commit the staged follow-up and push it to the PR's branch on the operator's fork (never forced). Does
+    nothing when an earlier attempt already pushed it."""
     login = get_settings().github_login
     if not login or pr.head_owner.lower() != login.lower():
         raise PublishError(f"{pr.url} comes from {pr.head_owner}'s fork, not yours ({login or 'unset'}).")
     if blockers := await freshness(repo.full_name, task):
         raise PublishError("Not pushing: " + "; ".join(blockers))
+    if not prepared.files:
+        return pr.url
     wd = Path(prepared.workdir)
     await _run("git", "commit", "--quiet", "-F", "-", cwd=wd, stdin=message)
     fork = (await _run("gh", "repo", "view", f"{login}/{repo.full_name.split('/', 1)[1]}", "--json", "sshUrl",

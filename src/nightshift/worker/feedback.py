@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Awaitable, Callable
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -212,10 +213,22 @@ async def draft_replies(llm: LLMGateway, comments: list[ReviewComment], change: 
     return {r.id: r.text.strip() for r in out.replies if r.id in wanted and r.text.strip()}
 
 
-async def post_replies(repo: Repo, number: int, comments: list[ReviewComment], replies: dict[str, str]) -> list[str]:
+Posted = Callable[[list[str], str], Awaitable[None]]
+
+
+async def post_replies(
+    repo: Repo, number: int, comments: list[ReviewComment], replies: dict[str, str], on_posted: Posted | None = None
+) -> list[str]:
     """Post the approved replies with the operator's login: in its thread for a review thread, else one
-    conversation comment that quotes each reviewer. Returns the URLs posted."""
+    conversation comment that quotes each reviewer. Returns the URLs posted. `on_posted` is told the comments each
+    post answers as soon as it is out, so a failure at the next one does not get them answered twice."""
     posted = []
+
+    async def note(ids: list[str], url: str) -> None:
+        posted.append(url)
+        if on_posted:
+            await on_posted(ids, url)
+
     for c in comments:
         text = replies.get(c.id, "").strip()
         if not text or c.kind != "thread" or c.reply_to is None:
@@ -224,7 +237,7 @@ async def post_replies(repo: Repo, number: int, comments: list[ReviewComment], r
             "gh", "api", "-X", "POST", f"repos/{repo.full_name}/pulls/{number}/comments/{c.reply_to}/replies",
             "-f", f"body={text}",
         )  # fmt: skip
-        posted.append(str(json.loads(out).get("html_url", "")))
+        await note([c.id], str(json.loads(out).get("html_url", "")))
     on_issues: dict[int, list[tuple[ReviewComment, str]]] = {}
     for c in comments:
         if c.kind == "issue" and c.issue and replies.get(c.id, "").strip():
@@ -232,11 +245,11 @@ async def post_replies(repo: Repo, number: int, comments: list[ReviewComment], r
     for issue, answers in on_issues.items():  # answered where they were asked
         body = "\n\n".join(f"> @{c.author}: {c.body.splitlines()[0][:200]}\n\n{text}" for c, text in answers)
         out = await _run("gh", "issue", "comment", str(issue), "--repo", repo.full_name, "--body-file", "-", stdin=body)
-        posted.append(out.strip().splitlines()[-1] if out.strip() else "")
+        await note([c.id for c, _ in answers], out.strip().splitlines()[-1] if out.strip() else "")
     general = [(c, replies[c.id].strip()) for c in comments
                if c.kind in ("review", "comment") and replies.get(c.id, "").strip()]  # fmt: skip
     if general:
         body = "\n\n".join(f"> @{c.author}: {c.body.splitlines()[0][:200]}\n\n{text}" for c, text in general)
         out = await _run("gh", "pr", "comment", str(number), "--repo", repo.full_name, "--body-file", "-", stdin=body)
-        posted.append(out.strip().splitlines()[-1] if out.strip() else "")
+        await note([c.id for c, _ in general], out.strip().splitlines()[-1] if out.strip() else "")
     return [p for p in posted if p]

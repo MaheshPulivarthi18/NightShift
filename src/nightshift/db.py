@@ -21,9 +21,11 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    select,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -362,3 +364,25 @@ async def session_scope() -> AsyncIterator[AsyncSession]:
         except BaseException:
             await session.rollback()
             raise
+
+
+class TaskBusy(RuntimeError):
+    """Something else still holds the task's lock."""
+
+
+TASK_LOCK = 7301  # the first key of every task lock: keeps them apart from any other advisory lock
+
+
+@asynccontextmanager
+async def task_lock(task_id: int, wait_seconds: int) -> AsyncIterator[None]:
+    """One holder at a time per task, across the web app and the CLI; others wait, then get TaskBusy. Postgres
+    holds it for this connection, so it is free again when the process dies, with nothing to clean up."""
+    async with session_scope() as s:
+        await s.execute(select(func.set_config("lock_timeout", f"{wait_seconds}s", True)))  # this transaction only
+        try:
+            await s.execute(select(func.pg_advisory_xact_lock(TASK_LOCK, task_id)))
+        except OperationalError as e:
+            if getattr(e.orig, "sqlstate", None) != "55P03":  # lock_not_available
+                raise
+            raise TaskBusy(f"Task {task_id} is busy.") from e
+        yield
