@@ -14,7 +14,15 @@ export function needsYou(tasks: TaskSummary[]): TaskSummary[] {
   });
 }
 
-function ask(t: TaskSummary): [string, string] {
+/** Your open PRs nobody has written on for a while, quietest first. Not in "Needs you": a polite comment may help,
+ * but nothing is required, and a comment takes the PR off this list. */
+export function quietPrs(tasks: TaskSummary[]): TaskSummary[] {
+  return tasks.filter((t) => !t.archived && !t.busy && t.quiet_days != null)
+    .sort((a, b) => (b.quiet_days ?? 0) - (a.quiet_days ?? 0));
+}
+
+/** The badge that says what a task in "Needs you" wants. */
+export function ask(t: TaskSummary): [string, string] {
   if (t.stage === "done" && t.feedback) return [`Reply · ${t.feedback}`, "badge yours"];
   if (t.ci_failing?.length) return ["CI failing", "badge must"];
   if (t.fixed_open) return ["Merged · issue still open", "badge info"];
@@ -50,6 +58,7 @@ export function Home() {
   // incoming PRs checked on the sync, on repos you maintain, until you post the review or dismiss it
   const [incoming, , reloadIncoming] = usePoll<PRCheckRow[]>(api.incomingChecks, 30000, []);
   const needs = needsYou(tasks ?? []);
+  const quiet = quietPrs(tasks ?? []);
   const waiting = needs.length + (incoming?.length ?? 0);
   const working = (tasks ?? []).filter((t) => t.busy || t.stage === "work" || t.stage === "plan").length;
   const per = (repo: string) =>
@@ -90,6 +99,20 @@ export function Home() {
           </a>
         ))}
       </section>
+
+      {quiet.length > 0 && (
+        <section className="panel">
+          <div className="panel-h"><h2>Waiting on maintainers</h2><span className="dim">{quiet.length}</span></div>
+          <p className="panel-b dim">Nobody has written on these pull requests for a while. One short, friendly comment is fine; then give it time.</p>
+          {quiet.map((t) => (
+            <a key={t.id} className="row" href={`#/r/${t.repo}/items/t${t.id}`}>
+              <span className="badge should">Quiet {t.quiet_days} days</span>
+              <span className="mono dim">{t.repo.split("/")[1]}#{t.issue}</span>
+              <span className="grow ell"><Title text={t.title} /></span>
+            </a>
+          ))}
+        </section>
+      )}
 
       <section className="panel">
         <div className="panel-h"><h2>Repos</h2></div>

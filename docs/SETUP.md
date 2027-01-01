@@ -112,6 +112,8 @@ example `NIGHTSHIFT_CODER__MODEL`.
 | `NIGHTSHIFT_<AGENT>__LADDER` | see `nightshift models` | Models tried next, as a JSON list |
 | `NIGHTSHIFT_ROUTER_LEARNING` | true | Reorder each agent's models from past outcomes |
 | `NIGHTSHIFT_SYNC_MINUTES` | 60 | How often to check your published PRs for new review feedback (also when the app starts); 0 = only with Sync now |
+| `NIGHTSHIFT_QUIET_PR_DAYS` | 14 | Your open PRs without a comment, review or push for this many days are listed on the Overview; 0 = never |
+| `NIGHTSHIFT_MAX_OPEN_PRS_PER_REPO` | 3 | With this many of your PRs open on one repo, a new plan and Publish warn you; 0 = never. It never blocks |
 | `NIGHTSHIFT_AUTO_CHECK_PER_SYNC` | 3 | On repos where "check new PRs" is on (Repos page, maintainer view): new open PRs by others checked per repo on each sync, newest first. Each costs about $0.15 and waits in Needs you; nothing is posted until you click |
 | `NIGHTSHIFT_IMAGE_BUILD_SECONDS` | 600 | How long an environment image build may run before it is stopped |
 | `NIGHTSHIFT_SCOPE_LIMITS` | `{"small": 250, "medium": 600, "large": 2500}` | Changed lines (tests and lock files left out) a fix of each planned size may have before it goes back to the Coder |

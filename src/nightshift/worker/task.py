@@ -330,6 +330,7 @@ async def plan_task(full_name: str, number: int, *, base: str | None = None, not
             warnings.append(f"Setup agent: environment {env.status}: {why}")
         warnings += [f"`{p}` does not exist in the repo" for p in planner.unknown_paths(plan, tracked)]
         warnings += [moved] if moved else []
+        warnings += await publish.open_prs_warning(full_name)  # before the fix is paid for, and again at Publish
         # PRs that share the issue's key terms: not proof someone has it, so a warning to check, not a refusal
         warnings += [f"{w}. Check it before approving" for w in issue.possible(settings.github_login or None)]
         markdown = planner.to_markdown(
@@ -900,8 +901,7 @@ async def run_task(task_id: int) -> Task:
                     rules=result.get("brief", ""),
                     change_context=pack,
                     avoid=family(coder.model),
-                    # the operator's pick at Gate 1 wins; else rounds after the first go to the follow-up model
-                    prefer=chosen.get("reviewer") or (settings.reviewer_followup or None if round_no > 1 else None),
+                    prefer=chosen.get("reviewer") or reviewer.followup_model(round_no, coder.model),
                     sources=await _docs_sources(box, plan["markdown"]) if coder.kind == "docs" else "",
                 )
             except (ModelAPIError, ModelRefused, AgentOutputError) as e:
@@ -1292,7 +1292,7 @@ async def _gate2(
         warnings.append(understood)
     if over := await cost_warning(task):
         warnings.append(over)
-    warnings += policy_warnings
+    warnings += policy_warnings + await publish.open_prs_warning(repo.full_name)
 
     prepared = await publish.prepare(repo, task, task_dir(repo.full_name, task.id) / "publish", branch=branch)
     info = publish.summary(prepared, pr["title"], pr["body"]) | {

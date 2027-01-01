@@ -193,6 +193,7 @@ export interface TaskSummary {
   ci_failing: string[]; // CI jobs failing on its open PR, from the sync: a red PR waits on its author
   fixed_open: boolean; // its PR merged and the issue is still open: a "fixed by" comment is offered
   merge_state?: string | null; // GitHub's merge state of its open PR: BEHIND, DIRTY (conflicts), CLEAN, BLOCKED…
+  quiet_days?: number | null; // days its open PR went without a word, when nothing on it waits on you
   asking: boolean; // a plan that asks the maintainers before any code
   asked: boolean; // and the question is posted on the issue
 }
@@ -270,7 +271,8 @@ export interface TaskDetail extends TaskSummary {
   can_continue: boolean; // the last attempt left a change to continue from
   // Did the planning context hold the files the fix changed? Null for tasks planned before it was kept.
   context_check: { changed: string[]; relevant: string[]; planned: string[]; missed: string[]; new: string[] } | null;
-  reviews: { round: number; verdict: string; html: string }[];
+  // model: null on reviews saved before it was recorded, and when every reviewer model failed
+  reviews: { round: number; verdict: string; html: string; model: string | null; warning: string | null }[];
   diff: string;
   pr: { title: string; html: string; commit: string } | null;
   pr_url: string | null;

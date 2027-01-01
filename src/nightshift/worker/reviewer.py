@@ -148,6 +148,15 @@ def review_prompt(
     return p
 
 
+def followup_model(round_no: int, coder_model: str) -> str | None:
+    """The cheaper model for rounds after the first, unless it is from the Coder's own vendor: then the
+    reviewer's ladder is used, which puts that vendor last."""
+    model = get_settings().reviewer_followup
+    if round_no == 1 or not model or family(model) == family(coder_model):
+        return None
+    return model
+
+
 def fallback_warning(model: str, failed: list[str], coder_model: str, chosen: str | None) -> str | None:
     """Publish's warning when the review is worth less than the operator expects: another model stepped in, or the
     reviewer is from the Coder's own vendor and may share its blind spots. None when the operator chose this

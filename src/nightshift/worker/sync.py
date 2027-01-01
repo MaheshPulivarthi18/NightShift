@@ -34,12 +34,21 @@ _pr_states: dict[tuple[str, int], tuple[float, str]] = {}  # (repo, number) -> (
 _pr_heads: dict[tuple[str, int], str] = {}  # (repo, number) -> the PR's latest commit, from the same query
 # (repo, number) -> GitHub's merge state: BEHIND (needs the base merged in), DIRTY (conflicts), CLEAN, BLOCKED, ...
 _pr_merge: dict[tuple[str, int], str] = {}
+# (repo, number) -> when someone last wrote or pushed on an open PR that waits for a review; None when it does
+# not wait for one (approved, or still a draft)
+_pr_last: dict[tuple[str, int], str | None] = {}
 status: dict[str, Any] = {"at": None, "running": False, "checked": 0, "with_feedback": 0, "error": None}
 
 
 def pr_number(url: str | None) -> int | None:
     m = re.search(r"/pull/(\d+)", url or "")
     return int(m.group(1)) if m else None
+
+
+PR_FIELDS = (
+    "state headRefOid mergeStateStatus createdAt isDraft reviewDecision comments(last: 1) { nodes { createdAt } } "
+    "reviews(last: 1) { nodes { submittedAt } } commits(last: 1) { nodes { commit { committedDate } } }"
+)
 
 
 async def pr_states(repo: str, numbers: list[int], *, fresh: bool = False) -> dict[int, str]:
@@ -55,7 +64,7 @@ async def pr_states(repo: str, numbers: list[int], *, fresh: bool = False) -> di
     if not missing:
         return known
     owner, name = repo.split("/", 1)
-    fields = " ".join(f"p{n}: pullRequest(number: {n}) {{ state headRefOid mergeStateStatus }}" for n in missing)
+    fields = " ".join(f"p{n}: pullRequest(number: {n}) {{ {PR_FIELDS} }}" for n in missing)
     gh = GitHubClient()
     try:
         query = f"query($o: String!, $n: String!) {{ repository(owner: $o, name: $n) {{ {fields} }} }}"
@@ -72,8 +81,33 @@ async def pr_states(repo: str, numbers: list[int], *, fresh: bool = False) -> di
                 _pr_heads[(repo, n)] = pr["headRefOid"]
             if pr.get("mergeStateStatus"):
                 _pr_merge[(repo, n)] = pr["mergeStateStatus"]
+            _pr_last[(repo, n)] = _last_activity(pr)
             known[n] = pr["state"]
     return known
+
+
+def _last_activity(pr: dict[str, Any]) -> str | None:
+    """The newest comment, review or commit, not GitHub's updatedAt: a label or a bot's edit is not an answer."""
+    if pr["state"] != "OPEN" or pr.get("isDraft") or pr.get("reviewDecision") == "APPROVED":
+        return None
+
+    def last(field: str) -> dict[str, Any]:
+        return (((pr.get(field) or {}).get("nodes")) or [{}])[-1] or {}
+
+    times = [pr.get("createdAt"), last("comments").get("createdAt"), last("reviews").get("submittedAt"),
+             (last("commits").get("commit") or {}).get("committedDate")]  # fmt: skip
+    return max((t for t in times if t), default=None)
+
+
+def quiet_days(synced: dict[str, Any] | None) -> int | None:
+    """Days since anyone wrote or pushed on an open PR, once that is `quiet_pr_days` or more. None while the PR
+    needs something from you first: an answer, a CI fix, or a conflict resolved."""
+    s, limit = synced or {}, get_settings().quiet_pr_days
+    mine = s.get("open") or (s.get("ci") or {}).get("state") == "failed" or s.get("merge_state") == "DIRTY"
+    if limit <= 0 or s.get("pr_state") != "OPEN" or mine or not s.get("last_activity"):
+        return None
+    days = (datetime.now(UTC) - datetime.fromisoformat(s["last_activity"])).days
+    return days if days >= limit else None
 
 
 async def pr_ci(repo: str, number: int) -> dict[str, Any] | None:
@@ -159,6 +193,7 @@ async def sync_once(repos: list[str] | None = None) -> dict[str, Any]:
                     "open": open_,
                     "ci": ci,
                     "merge_state": _pr_merge.get((repo, n)) if state == "OPEN" else None,
+                    "last_activity": _pr_last.get((repo, n)) if state == "OPEN" else None,
                 }
                 if state == "MERGED" and not (t.result or {}).get("fixed_comment_url"):
                     before = ((t.result or {}).get("sync") or {}).get("issue_open")

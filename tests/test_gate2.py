@@ -81,6 +81,7 @@ async def ready(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AsyncIterato
         return "https://github.com/o/r/pull/1"
 
     monkeypatch.setattr(publish, "freshness", fresh)
+    monkeypatch.setattr(publish, "open_prs_warning", fresh)
     monkeypatch.setattr(publish, "prepare", prepare)
     monkeypatch.setattr(publish, "publish", opened)
     monkeypatch.setattr(worker, "task_dir", lambda *_: tmp_path)
