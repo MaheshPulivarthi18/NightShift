@@ -101,6 +101,7 @@ def github(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> GitHub:
     monkeypatch.setattr(publish, "_run", gh.run)
     monkeypatch.setattr(feedback, "_run", gh.run)
     monkeypatch.setattr(publish, "freshness", fresh)
+    monkeypatch.setattr(publish, "open_prs_warning", fresh)
     monkeypatch.setattr(get_settings(), "github_login", "Me")
     return gh
 

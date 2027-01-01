@@ -22,11 +22,15 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+import structlog
 from pydantic import BaseModel
 
 from nightshift.config import get_settings
 from nightshift.db import Repo, Task
+from nightshift.github import GitHubClient, GitHubError
 from nightshift.worker.issue import fetch_issue
+
+log = structlog.get_logger()
 
 
 class PublishError(RuntimeError):
@@ -119,6 +123,30 @@ async def freshness(full_name: str, task: Task) -> list[str]:
     """Reasons it is no longer safe to publish; empty when the issue is still ours to fix."""
     issue = await fetch_issue(full_name, task.issue_number)
     return issue.blockers(get_settings().github_login or None)
+
+
+async def open_prs_warning(full_name: str) -> list[str]:
+    """A note when you already have many open PRs on this repo, opened with NightShift or not: reviewing them is
+    the maintainers' time. Nothing when GitHub cannot say; it never blocks."""
+    login, limit = get_settings().github_login, get_settings().max_open_prs_per_repo
+    if not login or limit <= 0:
+        return []
+    gh = GitHubClient()
+    try:
+        data = await gh.graphql(
+            "query($q: String!) { search(query: $q, type: ISSUE) { issueCount } }",
+            {"q": f"repo:{full_name} is:pr is:open author:{login}"},
+        )
+    except GitHubError as e:
+        log.warning("open_prs_not_counted", repo=full_name, error=str(e)[:200])
+        return []
+    finally:
+        await gh.aclose()
+    count = (data.get("search") or {}).get("issueCount") or 0
+    if count < limit:
+        return []
+    return [f"You already have {count} open pull request{'s' if count != 1 else ''} on {full_name}. Consider waiting "
+            "until some are reviewed: a long queue from one person is a burden on maintainers."]  # fmt: skip
 
 
 async def prepare(repo: Repo, task: Task, workdir: Path, url: str | None = None, branch: str | None = None) -> Prepared:

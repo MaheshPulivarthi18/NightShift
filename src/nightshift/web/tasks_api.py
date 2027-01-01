@@ -19,8 +19,8 @@ from nightshift.db import LLMCall, Repo, Task, session_scope
 from nightshift.health.brief import ai_rules
 from nightshift.router import CHOOSABLE, agent_routes, choices
 from nightshift.web.common import Guard, model_view, render_markdown
+from nightshift.worker import sync, understanding
 from nightshift.worker import task as worker
-from nightshift.worker import understanding
 from nightshift.worker.lockfiles import summaries
 from nightshift.worker.prcheck import PRCheckError
 from nightshift.worker.publish import PublishError
@@ -88,6 +88,8 @@ def _summary(t: Task, r: Repo) -> dict[str, Any]:
         "fixed_open": fixed_open(t.result),
         # GitHub's merge state of the open PR: BEHIND offers Update branch, DIRTY means conflicts
         "merge_state": ((t.result or {}).get("sync") or {}).get("merge_state"),
+        # days its open PR has gone without a word, when nothing on it waits on you
+        "quiet_days": sync.quiet_days((t.result or {}).get("sync")) if t.status == "published" else None,
         # a plan that asks the maintainers first, and whether the question is posted
         "asking": t.status == "planned" and not (t.plan or {}).get("actionable", True),
         "asked": str((t.result or {}).get("claim_url") or "").startswith("http"),
@@ -200,7 +202,13 @@ async def get_task(task_id: int) -> dict[str, Any]:
         "can_continue": bool(t.diff or res.get("partial_diff")),
         "context_check": res.get("context_check"),
         "reviews": [
-            {"round": rv["round"], "verdict": rv["verdict"], "html": _md(rv["markdown"])}
+            {
+                "round": rv["round"],
+                "verdict": rv["verdict"],
+                "html": _md(rv["markdown"]),
+                "model": rv.get("model"),
+                "warning": rv.get("warning"),
+            }
             for rv in res.get("reviews", [])
         ],
         "diff": t.diff or res.get("partial_diff") or "",

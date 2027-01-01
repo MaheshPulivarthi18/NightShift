@@ -96,7 +96,13 @@ export function TaskPage({ id, embedded = false }: { id: number; embedded?: bool
         {tab === "Log" && <Log runId={task.run_id} onStatus={load} />}
         {tab === "Checks" && <Checks task={task} />}
         {tab === "Review" &&
-          (task.reviews.length ? task.reviews.map((r) => <Html key={r.round} html={r.html} />) : <p className="muted">No review yet.</p>)}
+          (task.reviews.length ? task.reviews.map((r) => (
+            <div key={r.round}>
+              <Html html={r.html} />
+              {r.model && <p className="dim">Reviewed by <span className="mono">{r.model}</span></p>}
+              {r.warning && <p className="warn">{r.warning}</p>}
+            </div>
+          )) : <p className="muted">No review yet.</p>)}
         {tab === "Diff" && <Diff text={task.diff} locks={task.lock_summaries} />}
         {tab === "PR" &&
           (task.pr ? (

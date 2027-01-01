@@ -140,7 +140,8 @@ once, L4 sidebar search, L5 a banner when the server runs old code.
 7. [x] **Track record:** PRs opened, merged, time to merge; estimated vs actual cost per task. Done: the Track
        record page (`#/record`): outcomes from GitHub, median time to merge, cost per PR and per merged PR,
        attempts and the understanding check; earlier PRs can be added by link.
-8. [ ] **Frontend tests** (vitest); there are none yet.
+8. [x] **Frontend tests** (vitest): `cd frontend && npm test`, also in CI. They cover what goes in "Needs you" and the
+       quiet PRs; pages are not rendered yet.
 
 ## Found 2026-10-28 to 2026-10-31
 

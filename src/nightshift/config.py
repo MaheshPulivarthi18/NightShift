@@ -137,6 +137,10 @@ class Settings(BaseSettings):
     auto_check_per_sync: int = 3
     # Their own share of the daily cap, so incoming PRs cannot use up the day's money for your fixes
     auto_check_daily_budget_usd: float = 1.5
+    # Your own PRs to others' repos: at this many open on one repo, planning and Publish warn (0: never)
+    max_open_prs_per_repo: int = 3
+    # An open PR nobody has written on for this many days is listed on the Overview as quiet (0: never)
+    quiet_pr_days: int = 14
     watchlist_max: int = 30  # repos on the watchlist; adding one past it is refused (CLI and web)
     sandbox_cpus: float = 2.0
     sandbox_memory: str = "4g"

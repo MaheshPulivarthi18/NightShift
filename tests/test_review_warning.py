@@ -46,6 +46,12 @@ def test_a_review_as_expected_says_nothing(model: str, failed: list[str], coder:
     assert reviewer.fallback_warning(model, failed, coder, chosen) is None
 
 
+def test_the_follow_up_model_is_skipped_when_it_shares_the_coders_vendor() -> None:
+    assert reviewer.followup_model(1, SONNET) is None  # the first round is the reviewer's own
+    assert reviewer.followup_model(2, SONNET) == TERRA
+    assert reviewer.followup_model(2, SOL) is None  # the ladder then puts OpenAI last
+
+
 def test_a_fallback_names_both_models_and_a_shared_vendor() -> None:
     both = reviewer.fallback_warning(SONNET, [SOL], OPUS, None) or ""
     assert f"reviewed by {SONNET} because {SOL} was not available" in both
@@ -164,7 +170,8 @@ async def test_gate_2_shows_the_fallback_and_still_publishes(
     async def pr(*_: Any) -> dict[str, Any]:
         return {"title": "t", "body": "b", "commit_message": "m", "template_headings": []}
 
-    for where, name, fake in [(publish, "freshness", none), (publish, "prepare", prepare),
+    for where, name, fake in [(publish, "freshness", none), (publish, "open_prs_warning", none),
+                              (publish, "prepare", prepare),
                               (publish, "publish", publish_it), (worker, "handmade", unchanged),
                               (worker, "draft_pr", pr)]:  # fmt: skip
         monkeypatch.setattr(where, name, fake)
