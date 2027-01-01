@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from nightshift.worker import prcheck
+from nightshift.worker.issue import IssueView, LinkedPR
 from nightshift.worker.prcheck import PullRequest, Report, check_evidence, linked_issue_number
 from nightshift.worker.verify import CommandResult, FixCheck
 
@@ -228,3 +229,104 @@ async def test_a_benchmark_or_coverage_job_failing_is_advice(monkeypatch: pytest
         "A benchmark, coverage or changelog job reports a failure: CodSpeed Performance Analysis, changelog, "
         "codecov/patch. Maintainers often waive these: check what it asks for."
     ]
+
+
+# ---------- reasons to close a PR that its code does not show ----------
+
+PYDANTIC = (
+    "Unless your change is trivial (typo, docs tweak etc.), please create an issue to discuss the change before\n"
+    "creating a pull request. Any pull request fixing an existing issue without being assigned first will be\n"
+    "automatically closed.\n\nTo make contributing as easy and fast as possible, run tests locally."
+)
+
+
+def _issue(**kw: Any) -> IssueView:
+    base: dict[str, Any] = dict(number=12, title="t", body="", state="open", author="x", labels=[], assignees=[],
+                                comments=[], linked_prs=[], url="u")  # fmt: skip
+    return IssueView(**(base | kw))
+
+
+def _fix(**kw: Any) -> LinkedPR:
+    base: dict[str, Any] = dict(number=8, author="y", state="merged", title="t", closes=True,
+                                merged_at="2026-11-01T00:00:00Z")  # fmt: skip
+    return LinkedPR(**(base | kw))
+
+
+def test_the_assignment_rule_is_read_from_the_repos_own_words() -> None:
+    rule = prcheck.assignment_rule({"CONTRIBUTING.md": PYDANTIC})
+    assert (
+        rule == "Any pull request fixing an existing issue without being assigned first will be automatically closed."
+    )
+    tick = "* [ ] I have read the [guide](https://x) and I am assigned to the issue I am closing."
+    said = prcheck.assignment_rule({".github/PULL_REQUEST_TEMPLATE.md": tick})
+    assert said == "I have read the guide and I am assigned to the issue I am closing."
+    assert prcheck.assignment_rule({"README.md": PYDANTIC}) is None
+    for other in ("Open [an issue](https://x/new?assignees=&labels=bug).", "A reviewer will be assigned to your PR.",
+                  "This will appropriately assign maintenance responsibilities.",
+                  "Comments asking for assignment will be deleted."):  # fmt: skip
+        assert prcheck.assignment_rule({"CONTRIBUTING.md": other}) is None, other
+
+
+@pytest.mark.parametrize(
+    ("author", "assignees", "rule", "must", "should"),
+    [
+        ({}, [], "Be assigned.", 1, 0),
+        ({}, ["bob"], "Be assigned.", 1, 0),
+        ({}, ["bob"], None, 0, 1),  # no such rule: maintainers merge these too
+        ({}, [], None, 0, 0),
+        ({}, ["Someone"], "Be assigned.", 0, 0),  # logins ignore case
+        ({"association": "MEMBER"}, [], "Be assigned.", 0, 0),
+    ],
+)
+def test_whose_issue_it_is(
+    author: dict[str, str], assignees: list[str], rule: str | None, must: int, should: int
+) -> None:
+    report = Report(pr=_pr(**author))
+    prcheck.check_assignment(report.pr, _issue(assignees=assignees), rule, report)
+    assert (len(report.must), len(report.should)) == (must, should)
+
+
+def test_an_issue_another_pr_already_fixed() -> None:
+    closed = {"state": "closed", "closed_at": "2026-11-01T00:00:00Z"}
+    assert prcheck.fixed_already(_pr(), _issue(**closed, linked_prs=[_fix()])) == [8]
+    for pr in (_fix(closes=False), _fix(merged_at=None, state="closed"), _fix(number=5)):  # mentions, unmerged, itself
+        assert prcheck.fixed_already(_pr(), _issue(**closed, linked_prs=[pr])) == []
+    assert prcheck.fixed_already(_pr(), _issue(linked_prs=[_fix()])) == []  # still open: one part of the work
+    earlier = _pr(state="closed", decided_at="2026-10-01T00:00:00Z")
+    assert prcheck.fixed_already(earlier, _issue(**closed, linked_prs=[_fix()])) == []  # fixed after the decision
+
+
+async def test_the_reasons_reach_the_report(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def conventions(_: str) -> tuple[str, list[str]]:
+        return "", []
+
+    async def issue(*_: Any) -> IssueView:
+        return _issue(state="closed", closed_at="2026-11-01T00:00:00Z", assignees=["bob"],
+                      linked_prs=[_fix(), _fix(number=9, state="open", closes=False, merged_at=None)])  # fmt: skip
+
+    async def docs(_: str) -> dict[str, str]:
+        return {"CONTRIBUTING.md": PYDANTIC}
+
+    monkeypatch.setattr(prcheck, "repo_conventions", conventions)
+    monkeypatch.setattr(prcheck, "fetch_issue", issue)
+    monkeypatch.setattr(prcheck, "_repo_docs", docs)
+    report = Report(pr=_pr(body="Fixes #12"))
+    await prcheck.check_guidelines(report.pr, report)
+    fixed, assigned = report.must
+    assert "already fixed by #8" in fixed and "assigned to bob" in assigned and "automatically closed" in assigned
+    assert report.should == ["Other PRs also reference #12: #9 (open, by y)."]  # #8 is not said twice
+
+
+async def test_an_unsigned_agreement_blocks(monkeypatch: pytest.MonkeyPatch) -> None:
+    head, base = "h" * 40, "b" * 40
+    ci = _CI({head: [_run_("test", "success"), _run_("DCO", "action_required"),
+                     _run_("lint / dco-check", None, status="in_progress")]},
+             {head: [{"context": "license/cla", "state": "pending"}, {"context": "EasyCLA", "state": "failure"}],
+              base: [{"context": "EasyCLA", "state": "failure"}]})  # fmt: skip
+    monkeypatch.setattr(prcheck, "GitHubClient", lambda: ci)
+    report = Report(pr=_pr())
+    await prcheck.check_ci(_pr(), report)
+    assert report.must == [
+        "The contributor agreement or sign-off is not done (DCO, EasyCLA, license/cla): it cannot be merged before."
+    ]
+    assert report.should == ["CI is still running: lint / dco-check. Check it again when done."]

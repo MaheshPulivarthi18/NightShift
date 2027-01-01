@@ -921,6 +921,16 @@ def serve(
     )  # fmt: skip
 
 
+@app.command("setup")
+def setup_cmd(
+    check: Annotated[bool, typer.Option("--check", help="Only check the tools and keys; change nothing.")] = False,
+) -> None:
+    """Install or update NightShift: keys, database, web app and sandbox image. Safe to run again."""
+    from nightshift.setup import run
+
+    raise typer.Exit(run(check=check))
+
+
 @app.command("link")
 def link(port: Annotated[int, typer.Option(help="The port `serve` listens on.")] = 8000) -> None:
     """Show the link that signs a browser in to the web app. Keep it private: it can publish as you."""
