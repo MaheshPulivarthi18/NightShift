@@ -401,3 +401,53 @@ def test_a_pr_that_changes_nothing_has_nothing_to_merge() -> None:
     check_evidence(empty.pr, empty)
     assert empty.must == ["The PR changes no files: there is nothing to merge."]
     assert prcheck.nothing_to_run(empty.pr) and not prcheck.nothing_to_run(_pr())
+
+
+@pytest.mark.parametrize(
+    ("issue", "decided", "must"),
+    [
+        ({}, None, True),
+        ({"closed_by_bot": True}, None, False),  # sarama: a stale bot closed it, and the PR was merged
+        ({"state_reason": "completed"}, None, False),
+        ({"state": "open", "state_reason": "reopened"}, None, False),
+        ({}, "2026-10-30T00:00:00Z", False),  # closed after the PR was decided
+    ],
+)
+async def test_an_issue_the_maintainers_declined(
+    monkeypatch: pytest.MonkeyPatch, issue: dict[str, Any], decided: str | None, must: bool
+) -> None:
+    async def conventions(_: str) -> tuple[str, list[str]]:
+        return "", []
+
+    async def fetch(*_: Any) -> IssueView:
+        return _issue(
+            **({"state": "closed", "state_reason": "not_planned", "closed_at": "2026-11-01T00:00:00Z"} | issue)
+        )
+
+    async def docs(_: str) -> dict[str, str]:
+        return {}
+
+    monkeypatch.setattr(prcheck, "repo_conventions", conventions)
+    monkeypatch.setattr(prcheck, "fetch_issue", fetch)
+    monkeypatch.setattr(prcheck, "_repo_docs", docs)
+    report = Report(pr=_pr(body="Fixes #12", decided_at=decided))
+    await prcheck.check_guidelines(report.pr, report)
+    assert any("closed as not planned" in s for s in report.must) is must
+
+
+async def test_only_someone_elses_pr_gets_the_severity_rules() -> None:
+    """A task's own review treats majors as blocking, so the rules for what blocks a stranger's PR stay out of it."""
+    from nightshift.worker import reviewer
+
+    asked: list[str] = []
+
+    class LLM:
+        async def parse(self, **kw: Any) -> None:
+            asked.append(kw["system"])
+
+    for untrusted in (True, False):
+        await reviewer.review(
+            LLM(), repo="o/r", issue="i", plan="p", diff="d", verification="v", rules="", change_context="",  # type: ignore[arg-type]
+            untrusted=untrusted,
+        )  # fmt: skip
+    assert asked == [reviewer.REVIEWER_SYSTEM + reviewer.PR_SEVERITY, reviewer.REVIEWER_SYSTEM]

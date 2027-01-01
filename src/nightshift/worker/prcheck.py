@@ -279,6 +279,14 @@ def fixed_already(pr: PullRequest, issue: IssueView) -> list[int]:
     ]
 
 
+def declined(pr: PullRequest, issue: IssueView) -> bool:
+    """A person closed the linked issue as not planned before this PR was decided: 0 of 905 merged outside PRs, 19 of
+    703 rejected ones. A stale bot's closing says nothing (all 3 such PRs were merged)."""
+    if issue.state != "closed" or issue.state_reason != "not_planned" or issue.closed_by_bot:
+        return False
+    return not (pr.decided_at and issue.closed_at and issue.closed_at >= pr.decided_at)
+
+
 def check_assignment(pr: PullRequest, issue: IssueView, rule: str | None, report: Report) -> None:
     """Whose issue it is. A must-fix only where the repo's own rules say so: elsewhere maintainers merge PRs for
     issues assigned to others about as often as they close them (15 merged, 9 closed in 12 repos)."""
@@ -339,6 +347,11 @@ async def check_guidelines(pr: PullRequest, report: Report) -> IssueView | None:
         report.must.append(
             f"The linked issue #{number} was already fixed by {names}, which is merged. Say what this PR still adds, "
             "or close it."
+        )
+    elif declined(pr, issue):
+        report.must.append(
+            f"The linked issue #{number} was closed as not planned: the maintainers decided not to do this. Ask them to "
+            "reopen it before spending more time on the PR."
         )
     elif issue.state != "open":
         report.should.append(f"The linked issue #{number} is {issue.state}.")

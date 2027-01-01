@@ -52,8 +52,14 @@ maintainers rejected, partly because the sandbox runs 3 of pydantic's 257 test f
       Measured on those same PRs and NOT added: editing CI files, editing the changelog, shrinking tests and
       tests-only PRs are all merged more often than average; and excusing a CI job that recently merged PRs also
       failed would drop 35 right blocks for 11 wrong ones.
-- [ ] M10. The review itself: concrete regressions are filed as "major" (advice) and acknowledged limits as "blocker".
-      Needs a paid re-run of the 21 wrongly judged PRs before and after any prompt change.
+- [x] M10. The review itself (2027-01-01): for someone else's PR, a blocker must name an input and its result before
+      and after the diff; limits the author states, or that were there before, are advice. Re-run on 19 decided PRs
+      ($2.93): right on 10 -> 15, with M8 and M9 behind part of it. The sample was 9 wrong and 10 right, not random.
+      New mistakes: playwright-python #3233 (merged) blocked for a test that would fail on Firefox, and
+      opentelemetry-go-contrib #8879 (closed) let through. Still wrong: awslabs/mcp #5098, pydantic #14105.
+- [x] M11. A linked issue a person closed as not planned is a must-fix, without a model call (0 merged, 19 closed of
+      1,608). Most such issues were closed within the hour the PR was, so it seldom warns early.
+- [ ] M12. A fresh sample: no PR used to write M8 to M11, so the gain is measured on PRs the checker has not seen.
 - [ ] M7. The GitHub App, once M5 shows maintainers use the checks.
 
 **Contributors**
