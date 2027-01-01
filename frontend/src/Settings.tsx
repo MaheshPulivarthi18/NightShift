@@ -113,9 +113,9 @@ export function Settings() {
         <div className="panel-b">
           {ov ? (
             <div className="stats flat">
-              <div className="stat"><div className="v">{money(ov.spend.today)}</div><div className="l">Today</div></div>
+              <div className="stat"><div className="v">{money(ov.spend.today)}</div><div className="l">Today, of {money(ov.caps.today)}</div></div>
               <div className="stat"><div className="v">{money(ov.spend.last_7_days)}</div><div className="l">Last 7 days</div></div>
-              <div className="stat"><div className="v">{money(ov.spend.this_month)}</div><div className="l">This month</div></div>
+              <div className="stat"><div className="v">{money(ov.spend.this_month)}</div><div className="l">This month, of {money(ov.caps.this_month)}</div></div>
             </div>
           ) : <p className="dim">Loading…</p>}
           <p className="dim">Daily and monthly caps, and per-task limits, are set in <span className="mono">.env</span> and checked before every model call. See <span className="mono">docs/SETUP.md</span>.</p>

@@ -60,7 +60,7 @@ async def test_repos_jobs_and_overview(client: httpx.AsyncClient) -> None:
         assert (await client.get("/api/jobs")).status_code == 200
         assert (await client.get("/api/jobs/does-not-exist")).status_code == 404
         overview = (await client.get("/api/overview")).json()
-        assert set(overview) == {"spend", "killed"}
+        assert set(overview) == {"spend", "caps", "killed"}
     finally:
         async with session_scope() as s:
             await s.execute(delete(Repo).where(Repo.full_name == name))

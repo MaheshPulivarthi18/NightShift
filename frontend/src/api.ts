@@ -2,6 +2,7 @@
 
 export interface Overview {
   spend: { today: number; last_7_days: number; this_month: number };
+  caps: { today: number; this_month: number };
   killed: boolean;
 }
 
@@ -242,6 +243,8 @@ export interface Understanding {
 }
 
 export interface TaskDetail extends TaskSummary {
+  limits: { usd: number; minutes: number }; // per task
+  budget_warning: string | null; // before a run: the money left may not cover it
   issue_url: string | null;
   run_id: string;
   base_commit: string;
@@ -481,6 +484,7 @@ export interface SyncStatus {
   error: string | null;
   minutes: number;
   github_down_since?: string | null; // GitHub cannot be connected to; requests wait for it
+  checks_paused?: string | null; // why new incoming PRs are not being checked, e.g. their daily budget is used
 }
 
 export interface MapComponent {

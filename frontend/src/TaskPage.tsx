@@ -582,6 +582,7 @@ function ApproveForm({ task, onChange }: { task: TaskDetail; onChange: () => voi
         <span className="gate-mark">Gate 1</span>
         <h2>Approve the plan</h2>
         <p className="muted">Nothing runs or costs more until you approve. Commands run only inside the sandbox.</p>
+        {task.budget_warning && <p className="warn-text">{task.budget_warning}</p>}
       </header>
       <div className="gate-grid">
         <label>
@@ -683,8 +684,9 @@ function RunPanel({ task, onChange }: { task: TaskDetail; onChange: () => void }
         <h2>Plan approved</h2>
         <p className="muted">
           Runs setup and a baseline, then the Coder. Its change passes the checks cheapest first: scope, the test, the
-          Reviewer, then the full suites once. Limits: $5, 30 minutes.
+          Reviewer, then the full suites once. Limits: {money(task.limits.usd)}, {task.limits.minutes} minutes.
         </p>
+        {task.budget_warning && <p className="warn-text">{task.budget_warning}</p>}
         {Object.keys(task.chosen_models).length > 0 && (
           <p className="mono dim">
             Chosen models:{" "}

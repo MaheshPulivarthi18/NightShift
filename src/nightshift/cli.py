@@ -737,14 +737,22 @@ def task_approve(
     ] = None,
 ) -> None:
     """Gate 1: approve a plan (optionally replacing its commands or choosing models)."""
-    from nightshift.worker.task import TaskError, decide
+    from nightshift.worker.task import TaskError, budget_warning, decide
 
     models = dict(m.split("=", 1) for m in model or [] if "=" in m)
+
+    async def run() -> str | None:
+        return await budget_warning(
+            await decide(task_id, True, note, models=models, setup_commands=setup or [], test_commands=test or [])
+        )
+
     try:
-        asyncio.run(decide(task_id, True, note, models=models, setup_commands=setup or [], test_commands=test or []))
+        warning = asyncio.run(run())
     except TaskError as e:
         typer.echo(str(e), err=True)
         raise typer.Exit(1) from e
+    if warning:
+        typer.echo(f"Note: {warning}")
     typer.echo(f"Approved. Run it: nightshift task run {task_id}")
 
 
@@ -882,7 +890,11 @@ def resume() -> None:
 def spend() -> None:
     """Show model spend."""
     s = asyncio.run(spend_summary())
-    typer.echo(f"Today: ${s['today']:.2f}   Last 7 days: ${s['last_7_days']:.2f}   This month: ${s['this_month']:.2f}")
+    caps = get_settings()
+    typer.echo(
+        f"Today: ${s['today']:.2f} of ${caps.daily_budget_usd:.2f}   Last 7 days: ${s['last_7_days']:.2f}   "
+        f"This month: ${s['this_month']:.2f} of ${caps.monthly_budget_usd:.2f}"
+    )
 
 
 @app.command()

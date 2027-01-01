@@ -150,7 +150,9 @@ def _environment_view(env: Environment, at: datetime) -> dict[str, Any]:
 async def overview() -> dict[str, Any]:
     async with session_scope() as s:
         control = await s.get(Control, 1)
-    return {"spend": await spend_summary(), "killed": bool(control and control.killed)}
+    settings = get_settings()
+    caps = {"today": settings.daily_budget_usd, "this_month": settings.monthly_budget_usd}
+    return {"spend": await spend_summary(), "caps": caps, "killed": bool(control and control.killed)}
 
 
 class KillIn(BaseModel):

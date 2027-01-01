@@ -395,9 +395,15 @@ class LLMGateway:
 
         limits = self.settings
         if day + pending > limits.daily_budget_usd:
-            raise BudgetExceeded(f"Daily budget reached (${day:.2f} spent of ${limits.daily_budget_usd:.2f}).")
+            raise BudgetExceeded(
+                f"Daily budget reached (${day:.2f} spent of ${limits.daily_budget_usd:.2f}). It resets at 00:00 UTC; "
+                "to go on now, raise NIGHTSHIFT_DAILY_BUDGET_USD in .env and restart."
+            )
         if month + pending > limits.monthly_budget_usd:
-            raise BudgetExceeded(f"Monthly budget reached (${month:.2f} spent of ${limits.monthly_budget_usd:.2f}).")
+            raise BudgetExceeded(
+                f"Monthly budget reached (${month:.2f} spent of ${limits.monthly_budget_usd:.2f}). To go on now, raise "
+                "NIGHTSHIFT_MONTHLY_BUDGET_USD in .env and restart."
+            )
         if run + pending > self.run_budget_usd:
             raise BudgetExceeded(f"Run budget reached (${run:.2f} spent of ${self.run_budget_usd:.2f}).")
 

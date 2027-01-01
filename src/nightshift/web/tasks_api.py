@@ -14,7 +14,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from nightshift.config import model_id
+from nightshift.config import get_settings, model_id
 from nightshift.db import LLMCall, Repo, Task, session_scope
 from nightshift.health.brief import ai_rules
 from nightshift.router import CHOOSABLE, agent_routes, choices
@@ -169,6 +169,8 @@ async def get_task(task_id: int) -> dict[str, Any]:
         **_summary(t, r),
         "issue_url": t.issue.get("url"),
         "run_id": t.run_id,
+        "limits": {"usd": get_settings().task_budget_usd, "minutes": get_settings().task_minutes},
+        "budget_warning": await worker.budget_warning(t) if t.status in ("planned", "approved") else None,
         "base_commit": t.base_commit,
         "note": t.note,
         "plan_html": _md(t.plan.get("markdown", ""), r.full_name),

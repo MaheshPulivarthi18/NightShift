@@ -2,7 +2,8 @@
 
 A repo opts in (`auto_check`, set on the Repos page). On every background sync, its open PRs by others are
 listed, newest first, and each whose latest commit has no check yet is checked, a few per repo per sync
-(`auto_check_per_sync`) so the cost stays bounded. Drafts and bots are left out. A finished check waits in
+(`auto_check_per_sync`) and within a daily amount of their own (`auto_check_daily_budget_usd`), so the cost stays
+bounded; PRs past it are checked the next day. Drafts and bots are left out. A finished check waits in
 "Needs you" until you post it as a review (your click, your gh login) or dismiss it. Nothing is posted here.
 """
 
@@ -13,13 +14,16 @@ from typing import Any
 import structlog
 from sqlalchemy import select
 
+from nightshift import budget
 from nightshift.config import get_settings
 from nightshift.db import PRCheck, Repo, session_scope
 from nightshift.github import GitHubClient, GitHubError
 
 log = structlog.get_logger()
 
-status: dict[str, Any] = {"running": False, "checked": 0, "error": None}
+status: dict[str, Any] = {"running": False, "checked": 0, "error": None, "paused": None}
+
+NOT_ITS_FAULT = ("KillSwitchActive", "BudgetExceeded")  # a check stopped by these is made again
 
 
 def wanted(pulls: list[dict[str, Any]], checked: set[tuple[int, str]], me: str) -> list[dict[str, Any]]:
@@ -53,7 +57,7 @@ async def autocheck_once() -> dict[str, Any]:
         return status
     settings = get_settings()
     me = (settings.github_login or "").lower()
-    status.update(running=True, checked=0, error=None)
+    status.update(running=True, checked=0, error=None, paused=None)
     try:
         async with session_scope() as s:
             repos = (await s.execute(select(Repo).where(Repo.auto_check, Repo.watched))).scalars().all()
@@ -65,8 +69,12 @@ async def autocheck_once() -> dict[str, Any]:
                 continue
             async with session_scope() as s:
                 rows = (await s.execute(select(PRCheck).where(PRCheck.repo_id == repo.id))).scalars().all()
-            done = {(c.number, c.head_sha) for c in rows}
+            done = {(c.number, c.head_sha) for c in rows if not (c.error or "").startswith(NOT_ITS_FAULT)}
             for p in wanted(pulls, done, me)[: settings.auto_check_per_sync]:
+                if why := await budget.auto_checks_paused():
+                    status["paused"] = why
+                    log.info("autocheck_paused", why=why)
+                    return status
                 try:
                     await check_pr(p["html_url"], auto=True)
                     status["checked"] += 1
